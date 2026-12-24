@@ -10,6 +10,7 @@
 #include "dsp/fft.hpp"
 #include "dsp/updown.hpp"
 #include "dsp/window.hpp"
+#include "noise.hpp"
 #include "skytest.hpp"
 
 using namespace skw;
@@ -81,7 +82,7 @@ TEST_CASE(fft_impulse_and_dc) {
 
 TEST_CASE(fft_matches_naive_dft) {
   std::mt19937 rng(1234);
-  std::normal_distribution<float> g(0.0f, 1.0f);
+  skytest::Normal g(0.0f, 1.0f);
   for (int n : {320, 240, 60, 256, 1024, 27, 100}) {
     Fft fft(n);
     std::vector<cfloat> x(static_cast<size_t>(n)), X(static_cast<size_t>(n));
@@ -93,7 +94,7 @@ TEST_CASE(fft_matches_naive_dft) {
 
 TEST_CASE(fft_roundtrip_and_parseval) {
   std::mt19937 rng(99);
-  std::normal_distribution<float> g(0.0f, 1.0f);
+  skytest::Normal g(0.0f, 1.0f);
   Fft fft(320);
   std::vector<cfloat> x(320), X(320), y(320);
   for (auto& v : x) v = cfloat(g(rng), g(rng));

@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "fec/ldpc.hpp"
+#include "noise.hpp"
 #include "skytest.hpp"
 
 using namespace skw;
@@ -25,7 +26,7 @@ double awgnFer(const LdpcCode& code, double ebn0Db, int frames,
   const double ebn0 = std::pow(10.0, ebn0Db / 10.0);
   const double sigma = std::sqrt(1.0 / (2.0 * rate * ebn0));
   std::mt19937 rng(seed);
-  std::normal_distribution<double> noise(0.0, sigma);
+  skytest::Normal noise(0.0, sigma);
 
   int errors = 0;
   std::vector<uint8_t> code_bits, decoded;

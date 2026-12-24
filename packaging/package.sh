@@ -98,6 +98,10 @@ windows-*)
   for d in $dlls; do
     d=$(cygpath -u "$d")
     cp -n "$d" "$out/"
+    if [[ $d == *libsodium* && -n ${SODIUM_LICENSE:-} ]]; then
+      cp "$SODIUM_LICENSE" "$out/licenses/libsodium.txt"
+      continue
+    fi
     pkg=$(pacman -Qqo "$d")
     lic=/ucrt64/share/licenses/${pkg#mingw-w64-ucrt-x86_64-}
     { pacman -Q "$pkg"; echo; [ -d "$lic" ] && find "$lic" -type f -exec cat {} +; } \

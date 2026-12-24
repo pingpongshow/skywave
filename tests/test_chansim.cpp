@@ -10,6 +10,7 @@
 #include "dsp/updown.hpp"
 #include "sim/chansim.hpp"
 #include "sim/radiochain.hpp"
+#include "noise.hpp"
 #include "skytest.hpp"
 
 using namespace skw;
@@ -94,7 +95,7 @@ TEST_CASE(chansim_delay_spread_two_taps) {
   // White input (proper generator: a raw LCG has strong lag correlations
   // that swamp the cross-correlation floor).
   std::mt19937 rng(99);
-  std::normal_distribution<float> g(0.0f, 1.0f);
+  skytest::Normal g(0.0f, 1.0f);
   std::vector<cfloat> in(size_t(kFsBaseband) * 2);
   for (auto& v : in) v = cfloat(g(rng), g(rng));
   auto out = Chansim::run(p, in);

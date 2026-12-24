@@ -24,20 +24,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update
-          sudo apt-get install -y g++-12 cmake ninja-build pkg-config patchelf zip \
+          sudo apt-get install -y g++-12 cmake ninja-build clang pkg-config patchelf zip \
             portaudio19-dev libzstd-dev libsdl2-dev libcodec2-dev
       # Ubuntu 22.04's libsodium has no HKDF, and no AES-GCM on ARM.
       - if: matrix.crypto == 'ON'
-        run: |
-          curl -fsSLO https://download.libsodium.org/libsodium/releases/libsodium-1.0.20.tar.gz
-          echo "ebb65ef6ca439333c2bb41a0c1990587288da07f6c7fd07cb3a18cc18d30ce19  libsodium-1.0.20.tar.gz" | sha256sum -c
-          tar xzf libsodium-1.0.20.tar.gz -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP/libsodium-1.0.20"
-          ./configure --disable-static > /dev/null
-          make -j4 > /dev/null
-          sudo make install > /dev/null
-          sudo ldconfig
-          echo "SODIUM_LICENSE=$PWD/LICENSE" >> "$GITHUB_ENV"
+        run: bash packaging/libsodium.sh /usr/local sudo
       - run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER=g++-12 -DENABLE_CRYPTO=${{ matrix.crypto }} \
@@ -91,10 +82,13 @@ jobs:
         with:
           msystem: UCRT64
           update: true
-          install: zip unzip
+          install: zip unzip make
           pacboy: >-
             gcc:p cmake:p ninja:p pkgconf:p python:p ntldd:p
-            portaudio:p zstd:p SDL2:p codec2:p libsodium:p
+            portaudio:p zstd:p SDL2:p codec2:p clang:p
+      # MSYS2's libsodium does not detect AES instructions.
+      - if: matrix.crypto == 'ON'
+        run: bash packaging/libsodium.sh /ucrt64
       - run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DENABLE_CRYPTO=${{ matrix.crypto }} \

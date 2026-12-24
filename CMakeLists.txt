@@ -323,9 +323,11 @@ if(BUILD_TESTS)
              COMMAND ${Python3_EXECUTABLE}
                      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_docs_floors.py)
     set_tests_properties(docs_floors PROPERTIES SKIP_RETURN_CODE 77)
-    add_test(NAME onair_tools
-             COMMAND ${Python3_EXECUTABLE}
-                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_onair_tools.py)
+    if(NOT WIN32)  # flexptt.py needs POSIX signals
+      add_test(NAME onair_tools
+               COMMAND ${Python3_EXECUTABLE}
+                       ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_onair_tools.py)
+    endif()
     add_test(NAME st3_hardware
              COMMAND ${Python3_EXECUTABLE}
                      ${CMAKE_CURRENT_SOURCE_DIR}/tests/st3_hardware.py
