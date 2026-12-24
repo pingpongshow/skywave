@@ -11,7 +11,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -33,7 +36,7 @@ namespace {
 // A one-shot loopback server standing in for a companion app's PTT server.
 class PttServer {
  public:
-  bool start() {
+  bool start(uint16_t port = 0) {
     fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd_ < 0) return false;
     int one = 1;
@@ -41,7 +44,7 @@ class PttServer {
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    a.sin_port = 0;  // ephemeral
+    a.sin_port = htons(port);  // 0 = ephemeral
     if (bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof(a)) < 0) return false;
     if (listen(fd_, 1) < 0) return false;
     socklen_t len = sizeof(a);
@@ -156,7 +159,10 @@ TEST_CASE(ptt_tcp_unreachable_degrades_cleanly) {
   // at the first send; either way the driver must never claim success
   // twice in a row on a dead endpoint.
   ptt->key();
-  CHECK(!ptt->key() || !ptt->healthy() || true);
+  CHECK(!ptt->key());
+  CHECK(!ptt->key());
+  CHECK(!ptt->healthy());
+  CHECK(!ptt->lastError().empty());
   CHECK_EQ(std::string(ptt->name()), std::string("TCP"));
 }
 
@@ -429,6 +435,252 @@ TEST_CASE(vhf_worker_transmits_decodable_vhf) {
   CHECK(res.has_value());
   CHECK(res && res->payloadOk);
   setActiveBand(Band::Hf);
+}
+
+// --- transmit safety: sound-device loss, settings changes, retries -----------
+
+namespace {
+struct Rig {
+  Config cfg;
+  FakeClock clock{1'000'000};
+  SampleRing rx{kFsAudio}, tx{kFsAudio * 5};
+  std::unique_ptr<ModemWorker> w;
+  std::vector<float> sink = std::vector<float>(size_t(kFsAudio / 20));
+  std::vector<std::string> notes;
+  size_t played = 0;   // non-silent samples the device took
+
+  explicit Rig(PttMethod m = PttMethod::Vox, const std::string& target = "") {
+    cfg.callsign = "W1AW";
+    cfg.listen = false;
+    cfg.pttMethod = m;
+    cfg.pttTarget = target;
+    cfg.cwId = false;
+  }
+  void start() { w = std::make_unique<ModemWorker>(cfg, clock, rx, tx); }
+  // One 50 ms step; `device` = the sound device takes its samples.
+  void step(bool device = true) {
+    w->runOnce();
+    if (device) {
+      const size_t n = tx.read(sink);
+      for (size_t i = 0; i < n; ++i) played += std::fabs(sink[i]) > 1e-4f;
+    }
+    clock.advanceSec(0.05);
+    for (auto& n : w->takeNotifications()) notes.push_back(n);
+  }
+  void run(double sec, bool device = true) {
+    for (int i = 0; i < int(sec / 0.05); ++i) step(device);
+  }
+  bool ptt() { return w->telemetry().ptt; }
+  int count(const std::string& prefix) const {
+    int n = 0;
+    for (const auto& s : notes) n += s.rfind(prefix, 0) == 0;
+    return n;
+  }
+};
+}  // namespace
+
+// The sound device disappears mid-transmission: the key must drop within
+// about a second (it used to stay down until the 120 s watchdog), what was
+// left must never be played, and the modem works again afterwards.
+TEST_CASE(sound_device_loss_releases_ptt) {
+  Rig r;
+  r.start();
+  CHECK_EQ(r.w->control("TXTEST 20"), std::string("TXTEST 20"));
+  r.run(1.0);
+  CHECK(r.ptt());
+  r.run(1.5, /*device=*/false);
+  CHECK(!r.ptt());
+  CHECK_EQ(r.count("EVT:AUDIO LOST"), 1);
+  r.run(30.0, false);  // still gone: stays released, says it once
+  CHECK(!r.ptt());
+  CHECK_EQ(r.count("EVT:AUDIO LOST"), 1);
+  CHECK_EQ(r.count("EVT:AUDIO OK"), 0);
+  r.played = 0;
+  r.run(3.0);
+  CHECK_EQ(r.count("EVT:AUDIO OK"), 1);
+  CHECK_EQ(r.played, size_t(0));
+  CHECK(!r.ptt());
+  CHECK_EQ(r.w->control("TXTEST 1"), std::string("TXTEST 1"));
+  r.run(8.0);  // whole frames: longer than the 1 s asked for
+  CHECK(r.played > size_t(kFsAudio / 2));
+  CHECK(!r.ptt());
+}
+
+// Reported by the stream's owner, it does not wait for the ring to stall.
+TEST_CASE(reported_audio_loss_releases_at_once) {
+  Rig r;
+  r.start();
+  r.w->control("TXTEST 20");
+  r.run(1.0);
+  CHECK(r.ptt());
+  r.w->setAudioLost(true);
+  r.step();
+  CHECK(!r.ptt());
+  CHECK(r.w->control("TXTEST 1") != std::string("TXTEST 1"));
+  r.w->setAudioLost(false);
+  r.run(1.0);
+  CHECK_EQ(r.count("EVT:AUDIO OK"), 1);
+}
+
+// A device that simply has nothing to play is not a lost one.
+TEST_CASE(idle_modem_reports_no_audio_loss) {
+  Rig r;
+  r.start();
+  r.run(30.0, false);
+  CHECK_EQ(r.count("EVT:AUDIO"), 0);
+  r.w->control("TXTEST 2");
+  r.run(4.0);
+  CHECK_EQ(r.count("EVT:AUDIO"), 0);
+  CHECK(r.played > size_t(kFsAudio));
+}
+
+namespace {
+size_t cqLength(const char* midBurst) {
+  Rig r;
+  r.start();
+  CHECK_EQ(r.w->control("CQ"), std::string("CQ"));
+  bool dropped = false, was = false;
+  for (int i = 0; i < 2400; ++i) {
+    r.step();
+    if (i == 10 && midBurst) {
+      CHECK(r.ptt());
+      CHECK(r.w->control(midBurst).rfind("ERROR", 0) != 0);
+    }
+    if (was && !r.ptt() && r.tx.readAvailable() > 0) dropped = true;
+    was = r.ptt();
+  }
+  CHECK(!dropped);
+  CHECK(!r.ptt());
+  return r.played;
+}
+}  // namespace
+
+// Changing a setting while a CQ is on air neither unkeys the radio nor
+// cuts the burst.
+TEST_CASE(setting_change_does_not_cut_a_burst) {
+  const size_t whole = cqLength(nullptr);
+  CHECK(whole > size_t(kFsAudio / 4));
+  for (const char* cmd : {"MAXMODE M8", "FAMILY NARROW", "CWID ON", "HARQ CHASE"}) {
+    // CWID ON adds its own ID after the burst.
+    CHECK(cqLength(cmd) + 100 >= whole);
+  }
+}
+
+// Data submitted before CONNECT survives a settings change.
+TEST_CASE(setting_change_keeps_queued_data) {
+  Rig r;
+  r.start();
+  const std::vector<uint8_t> msg(700, 'x');
+  r.w->submitAppData(msg);
+  r.run(1.0);
+  const size_t before = r.w->txBufferBytes();
+  CHECK(before >= msg.size());
+  for (const char* cmd : {"MYCALL K6XYZ", "FAMILY MID", "MAXMODE M9"}) {
+    CHECK(r.w->control(cmd).rfind("ERROR", 0) != 0);
+    r.run(0.5);
+    CHECK_EQ(r.w->txBufferBytes(), before);
+  }
+}
+
+// CONNECT right after a setting changed during a CQ uses the new setting,
+// once the CQ is over.
+TEST_CASE(connect_waits_for_pending_settings) {
+  Rig r;
+  r.start();
+  r.w->control("CQ");
+  r.run(0.5);
+  CHECK(r.w->control("MYCALL K6XYZ").rfind("ERROR", 0) != 0);
+  CHECK_EQ(r.w->control("CONNECT N1MM"), std::string("CONNECT N1MM"));
+  bool calling = false;
+  for (int i = 0; i < 1200 && !calling; ++i) {
+    r.step();
+    calling = r.w->control("STATE") != std::string("STATE IDLE") &&
+              r.w->control("STATE") != std::string("STATE LISTENING");
+  }
+  CHECK(calling);
+  CHECK_EQ(r.w->control("ABORT"), std::string("ABORT"));
+}
+
+// ABORT silences the transmitter now, not when the burst has played out.
+TEST_CASE(abort_stops_the_transmission) {
+  Rig r;
+  r.start();
+  r.w->control("TXTEST 20");
+  r.run(1.0);
+  CHECK(r.ptt());
+  r.w->control("ABORT");
+  r.played = 0;
+  r.run(0.3);
+  CHECK(!r.ptt());
+  CHECK_EQ(r.played, size_t(0));
+  r.run(20.0);
+  CHECK(!r.ptt());
+}
+
+// ABORT followed at once by a command that rebuilds the engine still
+// reports that the call ended.
+TEST_CASE(abort_then_setting_reports_the_end) {
+  Rig r;
+  r.start();
+  r.w->control("CONNECT N1MM");
+  r.run(0.5);
+  CHECK(r.count("EVT:STATE") > 0);
+  r.notes.clear();
+  r.w->control("ABORT");
+  CHECK(r.w->control("MYCALL K6XYZ").rfind("ERROR", 0) != 0);
+  r.run(0.5);
+  CHECK(r.count("EVT:STATE IDLE") + r.count("EVT:STATE LISTENING") == 1);
+  CHECK_EQ(r.count("EVT:DISCONNECTED"), 1);
+}
+
+// A driver that has never keyed anything must not make the watchdog time a
+// new burst from an old one.
+TEST_CASE(dead_ptt_driver_does_not_cut_later_bursts) {
+  Rig r(PttMethod::Rts, "/dev/nonexistent-skywave-ptt-test");
+  r.cfg.txWatchdogSec = 10.0;
+  r.start();
+  r.w->control("TXTEST 1");
+  r.run(5.0);
+  const int before = r.count("EVT:TX_WATCHDOG");
+  r.run(20.0);
+  r.played = 0;
+  r.w->control("TXTEST 3");
+  r.run(6.0);
+  CHECK(r.played > size_t(2.5 * kFsAudio));
+  CHECK(r.count("EVT:TX_WATCHDOG") <= before + 1);
+}
+
+// `localhost` is ::1 first on many systems; a server on 127.0.0.1 only
+// must still be found.
+TEST_CASE(ptt_tcp_tries_every_address) {
+  PttServer server;
+  CHECK(server.start());
+  auto ptt = makePttDriver(PttMethod::Tcp,
+                           "localhost:" + std::to_string(server.port()), 0);
+  bool ok = false;
+  for (int i = 0; i < 20 && !ok; ++i) ok = ptt->key();
+  CHECK(ok);
+  CHECK_EQ(server.readAll(4, 2.0), std::string("KEY\n"));
+}
+
+// The server restarts between bursts: the next KEY must arrive.
+TEST_CASE(ptt_tcp_key_survives_server_restart) {
+  auto first = std::make_unique<PttServer>();
+  CHECK(first->start());
+  const uint16_t port = first->port();
+  auto ptt = makePttDriver(PttMethod::Tcp,
+                           "127.0.0.1:" + std::to_string(port), 0);
+  CHECK(ptt->key());
+  CHECK(ptt->unkey());
+  CHECK_EQ(first->readAll(10, 2.0), std::string("KEY\nUNKEY\n"));
+  first.reset();
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  PttServer second;
+  CHECK(second.start(port));
+  bool ok = false;
+  for (int i = 0; i < 5 && !ok; ++i) ok = ptt->key();
+  CHECK(ok);
+  CHECK_EQ(second.readAll(4, 2.0), std::string("KEY\n"));
 }
 
 SKYTEST_MAIN

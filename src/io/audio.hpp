@@ -37,6 +37,13 @@ class AudioBackend {
   // it) to it leaving the DAC, as the driver reports it. PTT release
   // waits this long after the ring drains. File backends: 0.
   virtual double outputLatencySec() const { return 0.0; }
+  // False once the transport has stopped moving samples (device unplugged,
+  // driver stalled, never started). Poll from one thread. File: true.
+  virtual bool alive() { return true; }
+  // Names of the devices start() opened, for reopening the SAME ones after
+  // a loss - never whatever the system default has become since.
+  virtual std::string inputName() const { return {}; }
+  virtual std::string outputName() const { return {}; }
 };
 
 struct AudioConfig {
@@ -44,7 +51,9 @@ struct AudioConfig {
   int outputDevice = -1;
   // Non-empty: open the device with this name (Config::inputDeviceName),
   // resolved at start(); the stream refuses to start if it is missing
-  // rather than falling back to some other device.
+  // rather than falling back to some other device. An index given as well
+  // picks between devices of the same name, and is ignored if the device
+  // now at that index is called something else.
   std::string inputName;
   std::string outputName;
   double inputGainDb = 0.0;

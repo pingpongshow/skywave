@@ -45,7 +45,10 @@ class PttDriver {
 // Never returns null: an unsupported or unopenable target yields a driver
 // that reports itself unhealthy, so the modem still runs (and still meters
 // audio) with keying disabled rather than refusing to start.
-std::unique_ptr<PttDriver> makePttDriver(PttMethod method,
-                                         const std::string& target, int baud);
+// `otherLine`: what RTS/DTR keying does with the serial line it does not
+// key with. Opening a port normally raises both.
+std::unique_ptr<PttDriver> makePttDriver(
+    PttMethod method, const std::string& target, int baud,
+    PttOtherLine otherLine = PttOtherLine::Leave);
 
 }  // namespace skw

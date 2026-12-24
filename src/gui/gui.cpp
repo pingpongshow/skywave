@@ -498,7 +498,31 @@ void Gui::setAudioSelection(int inDev, int outDev) {
   audioOutSel_ = outDev;
 }
 
-std::optional<std::pair<int, int>> Gui::takeAudioRequest() {
+void Gui::actAudioApply() {
+  AudioRequest r;
+  r.inDev = audioInSel_;
+  r.outDev = audioOutSel_;
+  for (const auto& d : audioDevs_) {
+    if (d.index == r.inDev) r.inName = d.name;
+    if (d.index == r.outDev) r.outName = d.name;
+  }
+  // A device that is not in the list has no name to open it by.
+  if ((r.inDev != -1 && r.inName.empty()) ||
+      (r.outDev != -1 && r.outName.empty())) {
+    setNotice("Choose a device that is present, or press Rescan.", true);
+    return;
+  }
+  audioReq_ = std::move(r);
+  setNotice("Switching audio devices...", false);
+}
+
+void Gui::actAudioRescan() {
+  audioReq_ = AudioRequest{};
+  audioReq_->rescan = true;
+  setNotice("Looking for audio devices...", false);
+}
+
+std::optional<Gui::AudioRequest> Gui::takeAudioRequest() {
   auto r = audioReq_;
   audioReq_.reset();
   return r;
@@ -508,7 +532,9 @@ void Gui::noteAudio(const std::string& result) {
   pushLog("(audio device change)", result);
   const bool failed = result.rfind("FAILED", 0) == 0;
   setNotice(failed ? "Audio device change failed: " + result.substr(8)
-                   : "Audio devices switched.",
+            : result.rfind("OK: device list", 0) == 0
+                ? "Audio device list refreshed."
+                : "Audio devices switched.",
             failed);
 }
 
@@ -1391,11 +1417,11 @@ void Gui::drawAudioTab() {
     if (cur) {
       snprintf(preview, sizeof(preview), "%s", cur->name.c_str());
     } else {
-      snprintf(preview, sizeof(preview), "%s", sel < 0 ? "System default" : "(missing device)");
+      snprintf(preview, sizeof(preview), "%s", sel == -1 ? "System default" : "(missing device)");
     }
     ImGui::SetNextItemWidth(-1);
     if (ImGui::BeginCombo(id, preview)) {
-      if (ImGui::Selectable("System default", sel < 0)) sel = -1;
+      if (ImGui::Selectable("System default", sel == -1)) sel = -1;
       for (const auto& d : audioDevs_) {
         if (wantInput ? d.maxInputChannels <= 0 : d.maxOutputChannels <= 0) continue;
         char item[96];
@@ -1408,12 +1434,9 @@ void Gui::drawAudioTab() {
   };
   deviceCombo("Input (from radio)", "##in", true, audioInSel_);
   deviceCombo("Output (to radio)", "##out", false, audioOutSel_);
-  if (ImGui::Button("Apply devices")) {
-    audioReq_ = std::make_pair(audioInSel_, audioOutSel_);
-    setNotice("Switching audio devices...", false);
-  }
+  if (ImGui::Button("Apply devices")) actAudioApply();
   ImGui::SameLine();
-  if (ImGui::Button("Rescan")) audioDevs_ = listAudioDevices();
+  if (ImGui::Button("Rescan")) actAudioRescan();
   ImGui::Separator();
   ImGui::PushStyleColor(ImGuiCol_Text, col::dim);
   ImGui::TextWrapped(

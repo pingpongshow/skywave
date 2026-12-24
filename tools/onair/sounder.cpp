@@ -500,13 +500,21 @@ int cmdPlay(const PlayArgs& a) {
       for (size_t i = 0; i < k; ++i) {
         for (int c = 0; c < ch; ++c) buf[i * size_t(ch) + size_t(c)] = x ? x[off + i] : 0.0f;
       }
-      Pa_WriteStream(stream, buf.data(), unsigned(k));
+      // An underflow is a click; anything else means nothing is playing,
+      // and the radio must not stay keyed over it (die() drops the PTT
+      // connection, which releases the key).
+      const PaError err = Pa_WriteStream(stream, buf.data(), unsigned(k));
+      if (err != paNoError && err != paOutputUnderflowed) {
+        ptt.unkey();
+        die("audio device stopped: %s", Pa_GetErrorText(err));
+      }
     }
   };
   for (size_t s = size_t(a.fromSegment); s < m.segments.size(); ++s) {
     const auto& seg = m.segments[s];
-    const size_t i0 = size_t(seg.startSec * kFsAudio);
-    const size_t i1 = std::min(w.samples.size(), size_t(seg.endSec * kFsAudio));
+    const size_t i0 = size_t(std::max(0.0, seg.startSec) * kFsAudio);
+    const size_t i1 = std::min(w.samples.size(), size_t(std::max(0.0, seg.endSec) * kFsAudio));
+    if (i0 >= i1) die("segment %s is not in the WAV (wrong or cut file?)", std::to_string(s + 1).c_str());
     int nFrames = 0;
     for (const auto& f : m.frames) nFrames += f.segment == int(s);
     std::printf("segment %zu/%zu: %.1f s, %d frames\n", s + 1,

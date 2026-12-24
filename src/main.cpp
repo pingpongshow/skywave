@@ -71,6 +71,13 @@ CliArgs parseCli(int argc, char** argv, skw::Config& cfg) {
     }
     return argv[++i];
   };
+  auto port = [&](int& i, const char* opt, uint16_t& out) {
+    const char* v = need(i, opt);
+    if (v && !skw::parsePort(v, out)) {
+      std::fprintf(stderr, "bad port for %s: %s\n", opt, v);
+      a.parseOk = false;
+    }
+  };
   for (int i = 1; i < argc; ++i) {
     const char* s = argv[i];
     if (!std::strcmp(s, "--help")) a.showHelp = true;
@@ -88,9 +95,9 @@ CliArgs parseCli(int argc, char** argv, skw::Config& cfg) {
         else { std::fprintf(stderr, "bad family: %s\n", v); a.parseOk = false; }
       }
     }
-    else if (!std::strcmp(s, "--data-port")) { if (auto* v = need(i, s)) cfg.dataPort = uint16_t(atoi(v)); }
-    else if (!std::strcmp(s, "--ctrl-port")) { if (auto* v = need(i, s)) cfg.ctrlPort = uint16_t(atoi(v)); }
-    else if (!std::strcmp(s, "--voice-port")) { if (auto* v = need(i, s)) cfg.voicePort = uint16_t(atoi(v)); }
+    else if (!std::strcmp(s, "--data-port")) port(i, s, cfg.dataPort);
+    else if (!std::strcmp(s, "--ctrl-port")) port(i, s, cfg.ctrlPort);
+    else if (!std::strcmp(s, "--voice-port")) port(i, s, cfg.voicePort);
     else if (!std::strcmp(s, "--audio-in")) { if (auto* v = need(i, s)) skw::parseAudioDevice(v, cfg.inputDevice, cfg.inputDeviceName); }
     else if (!std::strcmp(s, "--audio-out")) { if (auto* v = need(i, s)) skw::parseAudioDevice(v, cfg.outputDevice, cfg.outputDeviceName); }
     else if (!std::strcmp(s, "--log-level")) { if (auto* v = need(i, s)) cfg.logLevel = atoi(v); }
@@ -104,18 +111,12 @@ CliArgs parseCli(int argc, char** argv, skw::Config& cfg) {
 }
 
 #ifdef SKW_HAVE_GUI
-// Name of the device at a PortAudio index ("" if none): the GUI picks by
-// index, the config stores by name.
-std::string deviceNameAt(int index) {
-  for (const auto& d : skw::listAudioDevices()) {
-    if (d.index == index) return d.name;
-  }
-  return "";
-}
-
-// Index to show as selected: a configured name, resolved now.
+// Index to show as selected: a configured name, resolved now. A name with
+// no device is kMissingDevice, not -1: that is the system default.
 int selectedDevice(const std::string& name, int index, bool input) {
-  return name.empty() ? index : skw::findAudioDevice(name, input);
+  if (name.empty()) return index;
+  const int found = skw::findAudioDevice(name, input);
+  return found < 0 ? skw::Gui::kMissingDevice : found;
 }
 #endif  // SKW_HAVE_GUI
 
@@ -196,11 +197,18 @@ int main(int argc, char** argv) {
   if (!audio->start()) return 1;
 
   skw::SteadyClock clock;
-  skw::ModemWorker worker(cfg, clock, rxRing, txRing);
+  // A replay has no radio behind it: a recording that contains a call to
+  // this station must not key the real one.
+  skw::Config workerCfg = cfg;
+  if (fileMode) workerCfg.pttMethod = skw::PttMethod::None;
+  skw::ModemWorker worker(workerCfg, clock, rxRing, txRing);
   worker.setOutputLatencySec(audio->outputLatencySec());
 
   std::signal(SIGINT, onSignal);
   std::signal(SIGTERM, onSignal);
+  // Terminal closed / SSH session gone: a clean exit like the others, or
+  // the rig is left to whatever the serial driver does with a dead process.
+  std::signal(SIGHUP, onSignal);
 
   if (fileMode) {
     // File mode runs the worker inline, faster than real time, until the
@@ -270,7 +278,62 @@ int main(int argc, char** argv) {
       }
     }
 #endif
+    // Sound-device loss (USB codec unplugged, driver stalled). The worker
+    // releases PTT at once; here the SAME devices are reopened by name as
+    // soon as they are back - never the system default, which is the
+    // speakers.
+    using Clk = std::chrono::steady_clock;
+    skw::AudioConfig audioCfg{cfg.inputDevice, cfg.outputDevice,
+                              audio->inputName(), audio->outputName(),
+                              cfg.inputGainDb, guiTapPtr};
+    bool audioDown = false;
+    Clk::time_point audioRetryAt{};
+    int audioRetrySec = 2;
+    auto audioLost = [&] {
+      audioDown = true;
+      worker.setAudioLost(true);
+      audioRetrySec = 2;
+      audioRetryAt = Clk::now() + std::chrono::seconds(audioRetrySec);
+    };
+    // (Re)open the stream; PortAudio rebuilds its device list on the way.
+    auto openAudio = [&](const skw::AudioConfig& want) {
+      audio->stop();
+      audio = skw::makeDeviceBackend(want, rxRing, txRing);
+      if (!audio->start()) return false;
+      audioCfg = want;
+      audioCfg.inputName = audio->inputName();
+      audioCfg.outputName = audio->outputName();
+      worker.setOutputLatencySec(audio->outputLatencySec());
+      audioDown = false;
+      worker.setAudioLost(false);
+      return true;
+    };
+#ifdef SKW_HAVE_GUI
+    auto showDevices = [&] {
+      if (!gui) return;
+      gui->setAudioDevices(skw::listAudioDevices());
+      gui->setAudioSelection(
+          selectedDevice(cfg.inputDeviceName, cfg.inputDevice, true),
+          selectedDevice(cfg.outputDeviceName, cfg.outputDevice, false));
+    };
+#endif
     while (!g_stop) {
+      if (!audioDown && !audio->alive()) {
+        SKW_ERROR("audio: stream stopped (in '%s' out '%s'); waiting for it "
+                  "to come back", audioCfg.inputName.c_str(),
+                  audioCfg.outputName.c_str());
+        audioLost();
+      } else if (audioDown && Clk::now() >= audioRetryAt) {
+        if (openAudio(audioCfg)) {
+          SKW_INFO("audio: stream restored");
+#ifdef SKW_HAVE_GUI
+          showDevices();
+#endif
+        } else {
+          audioRetrySec = std::min(audioRetrySec * 2, 30);
+          audioRetryAt = Clk::now() + std::chrono::seconds(audioRetrySec);
+        }
+      }
       // Data port: client bytes -> engine; delivered bytes -> client.
       const size_t backlog = worker.txBufferBytes();
       const size_t room =
@@ -356,38 +419,41 @@ int main(int argc, char** argv) {
         // on the requested devices, fall back to the old pair if the
         // new one refuses to start. The worker keeps running - the
         // rings just pause while the stream is down.
-        if (auto req = gui->takeAudioRequest(); req && !fileMode) {
-          audio->stop();
-          audio = skw::makeDeviceBackend({req->first, req->second, "", "",
-                                          cfg.inputGainDb, guiTapPtr},
-                                         rxRing, txRing);
-          if (audio->start()) {
-            worker.setOutputLatencySec(audio->outputLatencySec());
-            // Persists via --config save, BY NAME: the index is only
-            // valid until the next device comes or goes.
-            cfg.inputDevice = req->first;
-            cfg.outputDevice = req->second;
-            cfg.inputDeviceName = deviceNameAt(req->first);
-            cfg.outputDeviceName = deviceNameAt(req->second);
-            gui->noteAudio("OK: stream running on in=" +
-                           std::to_string(req->first) + " out=" +
-                           std::to_string(req->second));
+        if (auto req = gui->takeAudioRequest()) {
+          if (worker.telemetry().ptt) {
+            gui->noteAudio("FAILED: transmitting - try again when it ends");
+          } else if (req->rescan) {
+            // PortAudio only looks for devices when it starts, so a new
+            // list means reopening the stream.
+            const bool ok = openAudio(audioCfg);
+            if (!ok) audioLost();
+            showDevices();
+            gui->noteAudio(ok ? "OK: device list refreshed"
+                              : "FAILED: the devices in use are gone "
+                                "- audio is DOWN");
           } else {
-            SKW_WARN("gui: audio device change failed; reverting");
-            audio = skw::makeDeviceBackend({cfg.inputDevice,
-                                            cfg.outputDevice,
-                                            cfg.inputDeviceName,
-                                            cfg.outputDeviceName,
-                                            cfg.inputGainDb, guiTapPtr},
-                                           rxRing, txRing);
-            const bool back = audio->start();
-            if (back) worker.setOutputLatencySec(audio->outputLatencySec());
-            gui->noteAudio(back ? "FAILED: kept previous devices"
-                                : "FAILED: previous devices also refused "
-                                  "- audio is DOWN");
-            gui->setAudioSelection(
-            selectedDevice(cfg.inputDeviceName, cfg.inputDevice, true),
-            selectedDevice(cfg.outputDeviceName, cfg.outputDevice, false));
+            const skw::AudioConfig before = audioCfg;
+            if (openAudio({req->inDev, req->outDev, req->inName, req->outName,
+                           cfg.inputGainDb, guiTapPtr})) {
+              // Persists via --config save, BY NAME: the index is only
+              // valid until the next device comes or goes. "System
+              // default" stays a choice of its own.
+              cfg.inputDevice = req->inDev;
+              cfg.outputDevice = req->outDev;
+              cfg.inputDeviceName = req->inName;
+              cfg.outputDeviceName = req->outName;
+              gui->noteAudio("OK: stream running on in='" +
+                             audio->inputName() + "' out='" +
+                             audio->outputName() + "'");
+            } else {
+              SKW_WARN("gui: audio device change failed; reverting");
+              const bool back = openAudio(before);
+              if (!back) audioLost();
+              gui->noteAudio(back ? "FAILED: kept previous devices"
+                                  : "FAILED: previous devices also refused "
+                                    "- audio is DOWN");
+            }
+            showDevices();
           }
         }
         continue;                  // vsync paces the loop
@@ -427,6 +493,7 @@ int main(int argc, char** argv) {
   // persist exactly as before.
   if (!pre.configPath.empty()) {
     skw::Config out = worker.config();
+    if (fileMode) out.pttMethod = cfg.pttMethod;
     out.inputDevice = cfg.inputDevice;
     out.outputDevice = cfg.outputDevice;
     out.inputDeviceName = cfg.inputDeviceName;

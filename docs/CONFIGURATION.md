@@ -56,7 +56,7 @@ A CLI override differs from the loaded base, so it is persisted on exit
 | `--data-port / --ctrl-port / --voice-port <n>` | TCP ports (9100/9101/9102) |
 | `--audio-in / --audio-out <index\|name>` | PortAudio device, by name (preferred) or index, as the INI keys below |
 | `--list-audio` | list devices and exit |
-| `--replay <wav>` | feed RX from a WAV file (test/debug) |
+| `--replay <wav>` | feed RX from a WAV file (test/debug); never keys PTT |
 | `--record <wav>` | record **TX** audio to WAV while replaying (the file backend drains the TX ring; it does not capture RX). Requires `--replay`: file mode has no control port, so without a replay there is nothing to run and `skywave` exits with an error |
 | `--log-level <0-4>` | 0=TRACE .. 4=ERROR |
 | `--log-file <path>` | log to file |
@@ -70,7 +70,7 @@ A CLI override differs from the loaded base, so it is persisted on exit
 |---|---|---|
 | `callsign` | `N0CALL` | 3–12 characters `[A-Z0-9/]`, stored uppercase. `N0CALL` (or empty) is the placeholder: every transmitting command — `CONNECT`, `CQ`, `BEACON`, `BCAST`, `TXTEST`, `VOICESTART`, `VOICEPTT ON` — is refused with `ERROR:STATE` and nothing is keyed, and incoming calls are not answered. An invalid value loads as the placeholder with a `WARN` |
 | `cw_id` | `false` | CW ID after disconnect / periodic in-session |
-| `cw_wpm` | `20` | CW ID speed |
+| `cw_wpm` | `20` | CW ID speed, 5-60 |
 
 ### `[audio]`
 
@@ -100,6 +100,7 @@ address setting.
 | `method` | `none` | `none/rts/dtr/vox/tcp` |
 | `target` | empty | serial path or `host[:port]` |
 | `baud` | `38400` | serial baud |
+| `other_line` | `leave` | `rts`/`dtr` keying: what to do with the line that does not key. `leave` = as the driver opens it (normally raised), `low` for an interface that keys on either line, `high` for one powered from it |
 | `lead_ms` | `50` | key → audio |
 | `tail_ms` | `20` | trailing silence after the burst; the release additionally waits the device's reported output latency + 10 ms |
 
@@ -116,12 +117,12 @@ address setting.
 | `max_mode` | `m13` | AMC promotion cap, same range as `mode`; `auto` = the band's highest mode (`m13` HF, `m14` VHF-FM); values outside the range clamp into it with a `WARN` |
 | `cp_mode` | `auto` | `auto/short/medium/long` |
 | `listen` | `true` | start listening |
-| `max_retries` | `10` | ARQ retry cap per frame |
+| `max_retries` | `10` | ARQ retry cap per frame, at least 1 |
 | `harq` | `ir` | `ir`: offer incremental redundancy (`CAP_HARQ_IR`; a peer without it gets chase combining); `chase`: chase combining only. Older files' `auto` loads as `ir` (it behaved identically) with a `WARN` |
 | `channel_memory` | `true` | reconnect seeding; OFF disables both seeding and recording. Store: `~/.skywave/chanmem.bin`, overridden by `SKW_CHANMEM_PATH` (empty value = no persistence) |
 | `carrier_masking` | `true` | mask exchange |
 | `resume` | `true` | session resume |
-| `tx_watchdog_s` | `120` | hard cap on continuous TX seconds |
+| `tx_watchdog_s` | `120` | hard cap on continuous TX seconds; must be above 0 (the watchdog cannot be turned off) |
 
 Scheduled turn-taking (`CAP_TURN_SCHED`), TX frequency alignment and
 sideband-inversion correction are always on and have no keys.

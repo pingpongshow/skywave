@@ -21,8 +21,8 @@ class SampleRing {
   }
 
   size_t readAvailable() const {
-    return (head_.load(std::memory_order_acquire) -
-            tail_.load(std::memory_order_relaxed)) & sizeMask();
+    const size_t tail = readPos(tail_.load(std::memory_order_relaxed));
+    return (head_.load(std::memory_order_acquire) - tail) & sizeMask();
   }
   size_t writeAvailable() const {
     return buf_.size() - 1 - ((head_.load(std::memory_order_relaxed) -
@@ -44,6 +44,19 @@ class SampleRing {
     return n;
   }
 
+  // Producer side: everything written so far must not be played. The
+  // consumer owns the read position, so this only marks the point; the
+  // next read() (or readAvailable()) skips to it.
+  void discardWritten() {
+    discard_.store(head_.load(std::memory_order_relaxed),
+                   std::memory_order_release);
+  }
+
+  // Free-running consumer position: moves whenever the consumer takes (or
+  // skips) samples. A producer that sees it stand still while samples wait
+  // knows the consumer has stopped.
+  size_t consumerPos() const { return tail_.load(std::memory_order_acquire); }
+
   // Samples the producer could not write because the ring was full - the
   // consumer fell behind real time. Never silent: an RX overrun destroys
   // whatever frame was on air.
@@ -55,7 +68,7 @@ class SampleRing {
   // while the ring keeps draining at real time (the modem's keying and
   // txq clock). Returns samples copied.
   size_t peek(std::span<float> out, size_t offset = 0) const {
-    size_t tail = tail_.load(std::memory_order_relaxed);
+    size_t tail = readPos(tail_.load(std::memory_order_relaxed));
     size_t head = head_.load(std::memory_order_acquire);
     size_t avail = (head - tail) & sizeMask();
     if (offset >= avail) return 0;
@@ -67,7 +80,9 @@ class SampleRing {
 
   // Consumer side. Returns samples actually read.
   size_t read(std::span<float> out) {
-    size_t tail = tail_.load(std::memory_order_relaxed);
+    // Discard mark first, head second: the mark is never past a head
+    // loaded after it.
+    size_t tail = readPos(tail_.load(std::memory_order_relaxed));
     size_t head = head_.load(std::memory_order_acquire);
     size_t avail = (head - tail) & sizeMask();
     size_t n = out.size() < avail ? out.size() : avail;
@@ -78,10 +93,17 @@ class SampleRing {
 
  private:
   size_t sizeMask() const { return mask_; }
+  // `tail` moved past anything the producer discarded (positions are
+  // free-running, so the signed difference orders them).
+  size_t readPos(size_t tail) const {
+    const size_t d = discard_.load(std::memory_order_acquire);
+    return std::ptrdiff_t(d - tail) > 0 ? d : tail;
+  }
   std::vector<float> buf_;
   size_t mask_ = 0;
   std::atomic<size_t> head_{0};  // producer position
   std::atomic<size_t> tail_{0};  // consumer position
+  std::atomic<size_t> discard_{0};  // producer: play nothing before this
   std::atomic<uint64_t> dropped_{0};  // producer-side overrun count
 };
 

@@ -72,4 +72,26 @@ TEST_CASE(ring_spsc_threads) {
   CHECK(ordered);
 }
 
+// Discarded samples are skipped by the reader, later ones are kept, and
+// the reader's position moves (the producer's sign of life).
+TEST_CASE(ring_discard_written) {
+  SampleRing r(16);
+  const std::vector<float> a{1, 2, 3, 4, 5}, b{6, 7};
+  std::vector<float> out(16);
+  const size_t empty = r.writeAvailable();
+  for (int round = 0; round < 50; ++round) {  // many wraps
+    CHECK_EQ(r.write(a), a.size());
+    r.discardWritten();
+    CHECK_EQ(r.readAvailable(), size_t(0));
+    CHECK_EQ(r.write(b), b.size());
+    CHECK_EQ(r.readAvailable(), b.size());
+    const size_t pos = r.consumerPos();
+    CHECK_EQ(r.read(out), b.size());
+    CHECK_EQ(out[0], 6.0f);
+    CHECK_EQ(out[1], 7.0f);
+    CHECK(r.consumerPos() != pos);
+    CHECK_EQ(r.writeAvailable(), empty);
+  }
+}
+
 SKYTEST_MAIN

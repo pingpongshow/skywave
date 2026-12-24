@@ -520,6 +520,21 @@ bool LinkEngine::idleClean() const {
          !ackPending_;
 }
 
+LinkEngine::TxCarryover LinkEngine::takeTxCarryover() {
+  TxCarryover c;
+  c.tx = std::move(protoTx_);
+  protoTx_ = ProtoTx();
+  c.paused = pausedForResume_;
+  if (c.paused) c.peer = resumeCtx_.remoteCall;
+  return c;
+}
+
+void LinkEngine::adoptTxCarryover(TxCarryover c) {
+  protoTx_ = std::move(c.tx);
+  pausedForResume_ = c.paused;
+  if (c.paused) resumeCtx_.remoteCall = c.peer;
+}
+
 void LinkEngine::connectTo(const std::string& call, double now) {
   remoteCall_ = call;
   isInitiator_ = true;
@@ -676,6 +691,9 @@ void LinkEngine::abortSession(double now) {
   resumeCtx_.valid = false;  // ABORT is operator intent: no resume
   fsm_.cmdAbort(now);
   drainFsmActions(now);
+  // Nothing already queued (a CALL retry, the rest of a broadcast) may go
+  // out after the operator said stop.
+  outQueue_.clear();
 }
 
 bool LinkEngine::setCpPolicy(const std::string& p, double now) {

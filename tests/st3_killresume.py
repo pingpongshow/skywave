@@ -29,6 +29,50 @@ SKIP = 77
 MAX_MSG_BYTES = 8192
 
 
+def make_payload(n):
+    """Every 64-byte run occurs once, so a position in the stream is
+    unambiguous. A counter pattern repeated every 251 bytes, and losing N
+    bytes while replaying N looked like a clean run."""
+    x, out = 0x9E3779B9, bytearray()
+    while len(out) < n:
+        x ^= (x << 13) & 0xFFFFFFFF
+        x ^= x >> 17
+        x ^= (x << 5) & 0xFFFFFFFF
+        out.append(x >> 24)
+    return bytes(out)
+
+
+def walk(got, payload):
+    """Follow the received stream along the payload: (bytes reached,
+    bytes replayed, stuck). Only a jump BACK is a replay; a jump forward
+    is loss."""
+    pos, dup, i = 0, 0, 0
+    while i < len(got):
+        if pos < len(payload) and got[i] == payload[pos]:
+            pos += 1
+            i += 1
+            continue
+        # A replay can start with a byte that matches by chance; the run
+        # that proves it is then a little way back.
+        run = got[i:i + 64]
+        at = payload.find(run)
+        if len(run) < 16 or at < 0:
+            for back in range(1, 9):
+                run = got[max(0, i - back):i - back + 64]
+                at = payload.find(run)
+                if i >= back and len(run) >= 16 and at >= 0:
+                    i -= back
+                    pos -= back
+                    break
+            else:
+                return pos, dup, True
+        if at >= pos:
+            return pos, dup, True  # skipped ahead: bytes were lost
+        dup += pos - at
+        pos = at
+    return pos, dup, False
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", default="./skywave")
@@ -65,7 +109,7 @@ def main():
         b_data = connect_local(9210)
         b_data.settimeout(2.0)
 
-        payload = bytes((i * 131 + 7) % 251 for i in range(24 * 1024))
+        payload = make_payload(24 * 1024)
         a_data.sendall(payload)
         got = b""
         kills = 0
@@ -147,24 +191,16 @@ def main():
         # a peer restart, which no protocol can deliver against a peer
         # that keeps no state - it is the two-generals problem. It went
         # unnoticed because this gate had never been run.
-        # Walk the received stream against the payload. A backward jump
-        # is a replay; anything else is corruption or loss.
-        pos, dup, i, stuck = 0, 0, 0, False
-        while i < len(got) and pos < len(payload):
-            if got[i] == payload[pos]:
-                pos += 1
-                i += 1
-                continue
-            at = payload.rfind(got[i:i + 64], 0, pos)
-            if at < 0:
-                stuck = True
-                break
-            dup += pos - at
-            pos = at
-        if not stuck and pos == len(payload) and dup <= MAX_MSG_BYTES:
+        pos, dup, stuck = walk(got, payload)
+        if kills < args.cycles:
+            print(f"killresume: only {kills}/{args.cycles} kills happened")
+        # Each kill may cost one replayed message.
+        bound = MAX_MSG_BYTES * max(1, kills)
+        if (not stuck and pos == len(payload) and dup <= bound
+                and kills == args.cycles):
             print(f"killresume PASS: {len(payload)} B reconstructed across "
                   f"{kills} SIGKILLs ({dup} B replayed, bound "
-                  f"{MAX_MSG_BYTES}), {time.time() - t0:.0f} s")
+                  f"{bound}), {time.time() - t0:.0f} s")
             rc = 0
         else:
             print(f"killresume FAIL: {pos}/{len(payload)} B in order, "

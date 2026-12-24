@@ -13,6 +13,8 @@
 namespace skw {
 
 enum class PttMethod : uint8_t { None, Rts, Dtr, Vox, Tcp };
+// What RTS/DTR keying does with the serial line it does not key with.
+enum class PttOtherLine : uint8_t { Leave, Low, High };
 // HARQ combining offered to the peer: Chase (soft-combine identical
 // retransmissions) or Ir (incremental redundancy, CAP_HARQ_IR; falls back
 // to Chase when the peer does not advertise it).
@@ -49,6 +51,7 @@ struct Config {
   PttMethod pttMethod = PttMethod::None;
   std::string pttTarget;
   int pttBaud = 38400;
+  PttOtherLine pttOtherLine = PttOtherLine::Leave;
   int pttLeadMs = 50;
   int pttTailMs = 20;
   // [modem]
@@ -116,6 +119,12 @@ struct Config {
 // Enum <-> text helpers (shared by config, TCP commands, GUI).
 std::string toString(PttMethod m);
 std::optional<PttMethod> pttMethodFromString(std::string s);
+std::string toString(PttOtherLine o);
+std::optional<PttOtherLine> pttOtherLineFromString(std::string s);
+// Whole-string numbers: "12x", "", and out-of-range values are refused
+// (atoi read them as 12, 0 and a wrapped port).
+bool parseInteger(const std::string& v, int& out);
+bool parsePort(const std::string& v, uint16_t& out);  // 0..65535, 0 = any
 // Placeholder (N0CALL) or empty callsign: every transmit path refuses.
 bool isPlaceholderCall(const std::string& call);
 // Highest OFDM mode the band carries (M14 exists on VHF-FM only). The

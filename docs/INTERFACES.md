@@ -80,7 +80,7 @@ same form (`LISTEN` → `LISTEN ON`).
 | `MYCALL [call]` | set/query callsign |
 | `CONNECT <call>` | initiate connection |
 | `DISCONNECT` | orderly teardown |
-| `ABORT` | immediate teardown, no `DISC` exchange |
+| `ABORT` | immediate teardown, no `DISC` exchange. Whatever is on air (a CQ, a test tone, the rest of a frame) is cut at once and PTT released |
 | `LISTEN [ON\|OFF]` | accept incoming calls (saved on exit) |
 | `CQ` | transmit CQ and turn listening on — the same saved switch as `LISTEN ON` |
 | `BEACON` | transmit a beacon (callsign and family; its SNR-floor byte is sent as `0xFF`, unknown: the modem has no calibrated SNR floor to report) |
@@ -223,6 +223,8 @@ Lost Its Session".
 EVT:BROADCAST <src> <hex_payload>
 EVT:CFO_WARN <tx_align_hz>
 EVT:TX_WATCHDOG <seconds_keyed>
+EVT:AUDIO LOST               # the sound device stopped; see below
+EVT:AUDIO OK                 # ...and is running again
 ```
 
 `MON:` carries the **complete link frame** as hex (envelope + body + CRC),
@@ -241,6 +243,21 @@ connected (not on a timer), so an idle link costs nothing.
 
 `EVT:TX_WATCHDOG` reports that the TX watchdog force-released PTT; it is
 always a bug, never a normal operating event.
+
+`EVT:AUDIO LOST` reports that the sound device stopped taking samples (USB
+codec unplugged, driver stalled). PTT is released within about a second,
+the audio still queued is discarded and never played, and every transmit
+command answers `ERROR:STATE` until `EVT:AUDIO OK`. The modem reopens the
+same devices, by name, as soon as they are back; it never falls back to
+another device.
+
+Settings that need the link engine rebuilt (`MYCALL`, `FAMILY`, `MAXMODE`,
+`CWID`, `HARQ`, encryption, features) are accepted at once and take effect
+when nothing is owed to the air: immediately on an idle modem, otherwise
+when the session, CQ or broadcast in progress has ended. A `CONNECT` given
+meanwhile is placed once they are in force; `CQ`, `BEACON` and
+`BROADCAST` answer `ERROR:STATE` until then. Data already submitted on the
+data port is kept.
 
 `MON:` lines carry the real ladder mode — there is no legacy level field
 anywhere in the interface.
@@ -278,7 +295,20 @@ dropped as soon as the ring was empty, cutting up to the driver latency
 cables hid it.) A serial
 port or PTT server that cannot be opened is reported and the modem runs
 **without keying** rather than refusing to start — losing the radio is
-better than losing the modem.
+better than losing the modem. A refused key or release is retried four
+times a second; a release that keeps failing keeps `PTT` shown as on,
+because the rig may still be transmitting.
+
+Every address a TCP server name resolves to is tried (`localhost` is often
+`::1` before `127.0.0.1`), and a server that restarted is reconnected
+before the next `KEY`.
+
+`RTS`/`DTR` keying drives one line. Opening a serial port normally raises
+**both**, and an interface that keys on either stays keyed: set
+`ptt.other_line` ([CONFIGURATION.md](CONFIGURATION.md)) to `low` for one of
+those, or `high` for one that takes its power from the other line.
+
+A `--replay` run never keys: PTT is off whatever the configuration says.
 
 Sequence per burst: assert → wait `ptt_lead_ms` (default 50) → audio →
 wait `ptt_tail_ms` (default 20) → wait the output latency + 10 ms →

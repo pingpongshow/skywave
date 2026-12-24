@@ -122,6 +122,9 @@ class ModemWorker : public ControlBackend {
   // the TX ring drains, so the burst tail still in the driver/DAC buffer
   // actually airs. Set by the audio owner after every stream (re)start.
   void setOutputLatencySec(double s) { outLatencySec_.store(s); }
+  // The owner of the audio stream found it dead / has it running again
+  // (any thread). Lost: PTT is released on the next worker pass.
+  void setAudioLost(bool lost) { audioLost_.store(lost); }
 
   // --- data-port bridge (thread-safe) -----------------------------------
   void submitAppData(std::span<const uint8_t> bytes);
@@ -211,11 +214,21 @@ class ModemWorker : public ControlBackend {
   std::string freqInfoLocked() const;    // FREQINFO payload
   std::string audioLevelLocked() const;  // AUDIOLEVEL payload
   // Placeholder callsign (N0CALL/empty): every transmit path refuses.
-  bool txBlockedLocked() const { return isPlaceholderCall(cfg_.callsign); }
+  // So they do while the sound device is gone.
+  bool txBlockedLocked() const {
+    return isPlaceholderCall(cfg_.callsign) || txSinkDead_;
+  }
 #ifdef SKW_HAVE_VOICE
   const char* voiceModeNameLocked() const;
 #endif
   void rebuildEngine();          // IDLE-only reconfiguration
+  // Settings changed: rebuild now if nothing is owed to the air or to the
+  // application, else as soon as that is so (applyDeferredLocked).
+  void requestRebuildLocked();
+  bool rebuildSafeLocked() const;
+  // Before a command that transmits: put pending settings in force. False
+  // while the old engine still owes the air something.
+  bool settingsInForceLocked();
   void pumpRxLocked(double now);
   bool ingestChunkLocked(double now);   // one chunk: convert, meter, detect
   bool timedRxBurst(std::span<const cfloat> win, double now, bool final,
@@ -317,10 +330,25 @@ class ModemWorker : public ControlBackend {
   std::unique_ptr<PttDriver> ptt_;
   bool pttKeyed_ = false;
   double pttKeyedAt_ = 0.0;
+  // The driver accepted a key() since the last confirmed release: only
+  // then can a failing release mean the rig is still transmitting.
+  bool pttRigKeyed_ = false;
+  bool pttKeyFailed_ = false;  // this burst's key() has not succeeded yet
+  double pttKeyRetryAt_ = -1e9;
+  void pttAssertLocked();      // one key() attempt
   // Time the TX ring was first seen empty with PTT still keyed (< 0: not
   // draining). Release waits outLatencySec_ + kPttPlayoutMarginSec past it.
   double txDrainedAt_ = -1.0;
   std::atomic<double> outLatencySec_{0.0};
+  // Sound-device loss. The transmitter must never stay keyed because the
+  // samples stopped leaving the TX ring: seen here as a ring nobody
+  // drains, or reported by the owner of the stream (setAudioLost).
+  std::atomic<bool> audioLost_{false};
+  bool txSinkDead_ = false;
+  size_t txSinkPos_ = 0;      // ring consumer position at the last check
+  double txSinkAt_ = 0.0;     // when it last moved (or had nothing to do)
+  void checkTxSinkLocked();
+  void cutTxLocked();         // drop staged and ringed audio
   bool txWatchdogTripped_ = false;
   // True when the busy channel is (or may still be) a station rather
   // than noise; only this defers transmission.
@@ -352,8 +380,8 @@ class ModemWorker : public ControlBackend {
   bool pttUnkeyPending_ = false;   // a release the driver refused
   double pttUnkeyRetryAt_ = -1e9;
   bool pttRebuildPending_ = false;
-  bool engineRebuildPending_ = false;  // MAXMODE/CWID set mid-session
-  double idleSince_ = -1.0;
+  bool engineRebuildPending_ = false;  // settings waiting for a safe moment
+  std::string pendingCall_;            // CONNECT waiting for that rebuild
   bool txTestBurst_ = false;       // txPending_ holds a TXTEST frame
   double ladderDbgAt_ = -1e9;  // SKW_RXLADDER_DEBUG rate limit
   bool ladderDbg_ = false;     // SKW_RXLADDER_DEBUG, read once

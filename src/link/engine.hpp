@@ -167,6 +167,25 @@ class LinkEngine {
   int sessionMaxMode() const { return sessionMaxMode_; }
   size_t txBacklog() const { return protoTx_.backlogBytes(); }
   bool idleClean() const;  // nothing pending anywhere
+  // Nothing owed to the air (queued frames, CW ID) and the end of the
+  // last session fully processed. Undelivered application data is not
+  // counted: it moves to a new engine as a TxCarryover.
+  bool airClean() const {
+#ifdef SKW_HAVE_VOICE
+    if (bvTalking_) return false;
+#endif
+    return outQueue_.empty() && !ackPending_ && !cwPending_ && !wasConnected_;
+  }
+  // Application data still to send, handed over when the engine is rebuilt
+  // for new settings. `peer` is set when it belongs to a session that
+  // dropped: only that station may be given it.
+  struct TxCarryover {
+    ProtoTx tx;
+    bool paused = false;
+    std::string peer;
+  };
+  TxCarryover takeTxCarryover();
+  void adoptTxCarryover(TxCarryover c);
 
   // --- mode control (3.2) ---------------------------------------------
   // Manual pin/unpin (MODE Mx / MODE AUTO). Pinning coordinates a

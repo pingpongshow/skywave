@@ -12,7 +12,12 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 #include "core/log.hpp"
 
@@ -38,8 +43,9 @@ class NullPtt final : public PttDriver {
 // --- RTS / DTR --------------------------------------------------------------
 class SerialPtt final : public PttDriver {
  public:
-  SerialPtt(const std::string& device, int baud, bool useRts)
-      : device_(device), baud_(baud), useRts_(useRts) {
+  SerialPtt(const std::string& device, int baud, bool useRts,
+            PttOtherLine other)
+      : device_(device), baud_(baud), useRts_(useRts), other_(other) {
     open();
   }
   ~SerialPtt() override {
@@ -99,6 +105,18 @@ class SerialPtt final : public PttDriver {
     // Some drivers assert both lines on open; start from a known-unkeyed
     // state so a crash-restart cannot leave a transmitter running.
     lower();
+    // The other line is the operator's choice (ptt.other_line): raised, it
+    // keys an interface that answers to either; lowered, it cuts the power
+    // of one that feeds itself from it.
+    if (fd_ >= 0 && other_ != PttOtherLine::Leave) {
+      int bits = useRts_ ? TIOCM_DTR : TIOCM_RTS;
+      if (ioctl(fd_, other_ == PttOtherLine::High ? TIOCMBIS : TIOCMBIC,
+                &bits) < 0) {
+        fail(useRts_ ? "set DTR" : "set RTS");
+        return false;
+      }
+    }
+    if (fd_ < 0) return false;  // lower() found the port unusable
     err_.clear();
     SKW_INFO("ptt: %s on %s (%d baud)", name(), device_.c_str(), baud_);
     return true;
@@ -137,6 +155,7 @@ class SerialPtt final : public PttDriver {
   std::string device_;
   int baud_ = 38400;
   bool useRts_ = true;
+  PttOtherLine other_ = PttOtherLine::Leave;
   int fd_ = -1;
   std::string err_;
 };
@@ -144,6 +163,12 @@ class SerialPtt final : public PttDriver {
 // --- TCP --------------------------------------------------------------------
 // `KEY\n` / `UNKEY\n` to a companion-app PTT server (INTERFACES.md). The
 // socket is non-blocking throughout: this runs on the audio worker thread.
+struct Endpoint {
+  int family = 0;
+  socklen_t len = 0;
+  sockaddr_storage addr{};
+};
+
 class TcpPtt final : public PttDriver {
  public:
   TcpPtt(const std::string& target, uint16_t defaultPort) {
@@ -173,21 +198,81 @@ class TcpPtt final : public PttDriver {
   std::string lastError() const override { return err_; }
 
  private:
-  bool connectSocket() {
-    if (fd_ >= 0) return true;
-    addrinfo hints{};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* res = nullptr;
-    const std::string portStr = std::to_string(port_);
-    if (getaddrinfo(host_.c_str(), portStr.c_str(), &hints, &res) != 0 ||
-        !res) {
+  // Name lookup can block for the resolver's timeout, and every call here
+  // runs on the modem worker (the release retry four times a second): it
+  // happens on a thread of its own, which owns its state jointly and may
+  // outlive the driver.
+  struct Lookup {
+    std::mutex m;
+    std::condition_variable cv;
+    bool done = false;
+    std::vector<Endpoint> found;
+  };
+
+  // Fills addrs_, waiting at most kConnectWaitMs for an answer; one still
+  // outstanding is picked up by a later call.
+  bool resolve() {
+    if (!addrs_.empty()) return true;
+    if (!lookup_) {
+      lookup_ = std::make_shared<Lookup>();
+      std::thread([l = lookup_, host = host_, port = std::to_string(port_)] {
+        addrinfo hints{};
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        addrinfo* res = nullptr;
+        std::vector<Endpoint> found;
+        if (getaddrinfo(host.c_str(), port.c_str(), &hints, &res) == 0) {
+          for (const addrinfo* a = res; a; a = a->ai_next) {
+            if (a->ai_addrlen > sizeof(sockaddr_storage)) continue;
+            Endpoint e;
+            e.family = a->ai_family;
+            e.len = socklen_t(a->ai_addrlen);
+            std::memcpy(&e.addr, a->ai_addr, a->ai_addrlen);
+            found.push_back(e);
+          }
+          freeaddrinfo(res);
+        }
+        std::lock_guard lock(l->m);
+        l->found = std::move(found);
+        l->done = true;
+        l->cv.notify_all();
+      }).detach();
+    }
+    {
+      std::unique_lock lock(lookup_->m);
+      if (!lookup_->cv.wait_for(lock,
+                                std::chrono::milliseconds(kConnectWaitMs),
+                                [&] { return lookup_->done; })) {
+        err_ = host_ + ": name lookup in progress";
+        return false;
+      }
+      addrs_ = lookup_->found;
+    }
+    lookup_.reset();
+    next_ = 0;
+    if (addrs_.empty()) {
       err_ = host_ + ": name resolution failed";
       return false;
     }
-    int fd = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    return true;
+  }
+
+  // Tries the name's addresses in turn: `localhost` is ::1 first on many
+  // systems, and a server listening on 127.0.0.1 alone was never reached.
+  bool connectSocket() {
+    if (fd_ >= 0) return true;
+    if (!resolve()) return false;
+    while (next_ < addrs_.size()) {
+      if (startConnect(addrs_[next_++])) return true;
+      if (fd_ >= 0) return false;  // in progress: finished by later calls
+    }
+    addrs_.clear();  // all refused: look the name up afresh next time
+    return false;
+  }
+
+  bool startConnect(const Endpoint& e) {
+    int fd = ::socket(e.family, SOCK_STREAM, 0);
     if (fd < 0) {
-      freeaddrinfo(res);
       err_ = "socket: ";
       err_ += std::strerror(errno);
       return false;
@@ -200,11 +285,11 @@ class TcpPtt final : public PttDriver {
     // the fresh socket down again, so a reconnect could never succeed.
     int fl = fcntl(fd, F_GETFL, 0);
     fcntl(fd, F_SETFL, fl | O_NONBLOCK);
-    const int rc = ::connect(fd, res->ai_addr, socklen_t(res->ai_addrlen));
-    freeaddrinfo(res);
+    const int rc =
+        ::connect(fd, reinterpret_cast<const sockaddr*>(&e.addr), e.len);
     if (rc < 0 && errno != EINPROGRESS && errno != EALREADY &&
         errno != EISCONN) {
-      err_ = host_ + ":" + portStr + ": " + std::strerror(errno);
+      err_ = host_ + ":" + std::to_string(port_) + ": " + std::strerror(errno);
       ::close(fd);
       return false;
     }
@@ -216,9 +301,24 @@ class TcpPtt final : public PttDriver {
 #endif
     fd_ = fd;
     err_.clear();
-    if (connecting_) return connected(kConnectWaitMs) || fd_ >= 0;
+    if (connecting_) return connected(kConnectWaitMs);
+    next_ = 0;
     SKW_INFO("ptt: TCP keying to %s:%u", host_.c_str(), unsigned(port_));
     return true;
+  }
+
+  // The server closing its end is only visible to a read: the first write
+  // afterwards still succeeds locally, so a KEY to a server that had
+  // restarted vanished without an error.
+  bool peerClosed() {
+    if (fd_ < 0 || connecting_) return false;
+    char buf[64];
+    for (;;) {
+      const ssize_t n = ::recv(fd_, buf, sizeof(buf), 0);
+      if (n > 0) continue;  // replies are not part of the protocol
+      return n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK &&
+                        errno != EINTR);
+    }
   }
 
   // Completes an in-progress connect: true once established. Waits at
@@ -244,11 +344,16 @@ class TcpPtt final : public PttDriver {
       return false;
     }
     connecting_ = false;
+    next_ = 0;
     SKW_INFO("ptt: TCP keying to %s:%u", host_.c_str(), unsigned(port_));
     return true;
   }
 
   bool send(const char* line) {
+    if (peerClosed()) {
+      ::close(fd_);
+      fd_ = -1;
+    }
     if (fd_ < 0 && !connectSocket()) return false;
     if (!connected(0)) return false;  // caller retries (worker unkey retry)
 #ifdef MSG_NOSIGNAL
@@ -274,6 +379,9 @@ class TcpPtt final : public PttDriver {
   static constexpr int kConnectWaitMs = 100;
   std::string host_;
   uint16_t port_ = 0;
+  std::vector<Endpoint> addrs_;      // of host_; empty = look it up
+  size_t next_ = 0;                  // next of addrs_ to try
+  std::shared_ptr<Lookup> lookup_;   // outstanding name lookup
   int fd_ = -1;
   bool connecting_ = false;
   std::string err_;
@@ -283,12 +391,14 @@ class TcpPtt final : public PttDriver {
 
 std::unique_ptr<PttDriver> makePttDriver(PttMethod method,
                                          const std::string& target,
-                                         int baud) {
+                                         int baud, PttOtherLine otherLine) {
   switch (method) {
     case PttMethod::Rts:
-      return std::make_unique<SerialPtt>(target, baud, /*useRts=*/true);
+      return std::make_unique<SerialPtt>(target, baud, /*useRts=*/true,
+                                         otherLine);
     case PttMethod::Dtr:
-      return std::make_unique<SerialPtt>(target, baud, /*useRts=*/false);
+      return std::make_unique<SerialPtt>(target, baud, /*useRts=*/false,
+                                         otherLine);
     case PttMethod::Vox:
       return std::make_unique<NullPtt>("VOX");
     case PttMethod::Tcp:

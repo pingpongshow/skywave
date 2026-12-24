@@ -84,7 +84,20 @@ class Gui {
   // The audio callback's copy of the input (may be null: file mode, or
   // tests) - the waterfall then falls back to the worker's spectrum.
   void setAudioTap(SampleRing* tap) { tap_ = tap; }
-  std::optional<std::pair<int, int>> takeAudioRequest();
+  static constexpr int kMissingDevice = -2;  // chosen by name, not present
+  struct AudioRequest {
+    bool rescan = false;  // refresh the device list; the rest is unused
+    // Index AND name ("" with -1 = system default): the index alone means
+    // another device once the list has changed.
+    int inDev = -1, outDev = -1;
+    std::string inName, outName;
+  };
+  std::optional<AudioRequest> takeAudioRequest();
+  void setAudioDevices(std::vector<AudioDeviceInfo> devs) {
+    audioDevs_ = std::move(devs);
+  }
+  void actAudioApply();
+  void actAudioRescan();
   void noteAudio(const std::string& result);
   const std::deque<GuiLogLine>& log() const { return log_; }
   const GuiInstruments& instruments() const { return inst_; }
@@ -258,7 +271,7 @@ class Gui {
   std::vector<AudioDeviceInfo> audioDevs_;
   int audioInSel_ = -1;   // device INDEX (not combo position)
   int audioOutSel_ = -1;
-  std::optional<std::pair<int, int>> audioReq_;
+  std::optional<AudioRequest> audioReq_;
 };
 
 }  // namespace skw

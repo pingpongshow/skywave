@@ -28,7 +28,10 @@ Safety:
   the radio's lowest setting). --set-min-power sets rfpower=0 on connect.
 - a watchdog unkeys the radio after --max-key seconds of continuous
   transmission;
-- every exit path (Ctrl-C, SIGTERM, a lost client) sends `xmit 0`.
+- every exit path (Ctrl-C, SIGTERM, a lost client) sends `xmit 0`;
+- a release counts only once the radio's side has accepted it. Until then
+  it is retried, nobody can key, and exiting without it says so and
+  returns status 1.
 
 Usage:
   tools/onair/flexptt.py --discover
@@ -92,8 +95,10 @@ class FlexBackend:
         self.rfpower = None   # from `transmit` status; None = not yet known
         self.status = asyncio.Event()
         self.on_power_violation = None  # set by the Bridge: force RX
+        self.replies = {}  # command sequence -> Future of its result code
 
-    async def connect(self):
+    async def connect(self, for_release=False):
+        self.rfpower = None  # whatever the last connection said is stale
         self.reader, self.writer = await asyncio.wait_for(
             asyncio.open_connection(self.host, FLEX_API_PORT), 5)
         banner = []
@@ -106,11 +111,13 @@ class FlexBackend:
             if line[:1] in ("V", "H"):
                 banner.append(line)
         log(f"flex: connected to {self.host} ({' '.join(banner)})")
-        asyncio.ensure_future(self._drain())
+        asyncio.ensure_future(self._drain(self.reader, self.writer))
         self.status.clear()
         if self.set_min_power:
             await self._cmd("transmit set rfpower=0")
         await self._cmd("sub tx all")
+        if for_release:
+            return  # the release must not wait for a status report
         try:
             await asyncio.wait_for(self.status.wait(), 5)
         except asyncio.TimeoutError:
@@ -120,16 +127,26 @@ class FlexBackend:
             log(f"flex: rfpower={self.rfpower} "
                 f"(keying allowed only at <= {self.max_rfpower})")
 
-    async def _cmd(self, text):
+    async def _cmd(self, text, confirm=False):
         self.seq += 1
-        self.writer.write(f"C{self.seq}|{text}\n".encode())
-        await self.writer.drain()
+        seq = self.seq
+        if confirm:
+            self.replies[seq] = asyncio.get_running_loop().create_future()
+        try:
+            self.writer.write(f"C{seq}|{text}\n".encode())
+            await self.writer.drain()
+            if confirm:
+                code = await asyncio.wait_for(self.replies[seq], 3)
+                if code != 0:
+                    raise ConnectionError(f"'{text}' refused (0x{code:X})")
+        finally:
+            self.replies.pop(seq, None)
 
-    async def _drain(self):
-        # Replies to our commands; status messages are not subscribed.
+    async def _drain(self, reader, writer):
+        # Replies to our commands, and the transmit status.
         try:
             while True:
-                line = await self.reader.readline()
+                line = await reader.readline()
                 if not line:
                     break
                 line = line.decode("ascii", "replace").strip()
@@ -146,17 +163,44 @@ class FlexBackend:
                         if new > self.max_rfpower and self.on_power_violation:
                             asyncio.ensure_future(self.on_power_violation(new))
                 m = re.match(r"R(\d+)\|([0-9A-Fa-f]+)\|?(.*)", line)
+                if m:
+                    waiter = self.replies.get(int(m.group(1)))
+                    if waiter is not None and not waiter.done():
+                        waiter.set_result(int(m.group(2), 16))
                 if m and int(m.group(2), 16) != 0:
                     log(f"flex: command {m.group(1)} FAILED "
                         f"(error 0x{m.group(2)}) {m.group(3)}")
         except (ConnectionError, OSError):
             pass
         log("flex: API connection closed")
+        writer.close()
+        if self.writer is not writer:
+            return  # already replaced by a newer connection
         self.writer = None
+        for waiter in self.replies.values():
+            if not waiter.done():
+                waiter.set_exception(ConnectionError("API connection closed"))
+        # Without the status feed the power guard is blind.
+        self.rfpower = None
+        if self.on_power_violation:
+            await self.on_power_violation(None)
+
+    async def reset(self):
+        """Drop the keying connection: after a failure its replies can no
+        longer be matched to commands (a late one would be read as the
+        answer to the next)."""
+        if self.rigctl:
+            w, self.rig_reader, self.rig_writer = self.rig_writer, None, None
+        else:
+            w, self.writer = self.writer, None
+        if w is not None:
+            w.close()
 
     async def set_tx(self, on):
-        if self.writer is None:
-            await self.connect()
+        # Releasing through the CAT port needs no API connection: it must
+        # work when the status link is the thing that failed.
+        if self.writer is None and (on or not self.rigctl):
+            await self.connect(for_release=not on)
         if on and (self.rfpower is None or self.rfpower > self.max_rfpower):
             raise PermissionError(
                 f"power guard: rfpower={self.rfpower}, limit "
@@ -165,7 +209,7 @@ class FlexBackend:
         if self.rigctl:
             await self._rig_ptt(on)
         else:
-            await self._cmd(f"xmit {1 if on else 0}")
+            await self._cmd(f"xmit {1 if on else 0}", confirm=True)
 
     async def _rig_ptt(self, on):
         if self.rig_writer is None:
@@ -176,12 +220,8 @@ class FlexBackend:
         await self.rig_writer.drain()
         reply = await asyncio.wait_for(self.rig_reader.readline(), 3)
         if not reply.startswith(b"RPRT 0"):
-            self.rig_writer = None
             raise ConnectionError(f"rigctl T {self.rig_ptt if on else 0}: "
                                   f"{reply.decode(errors='replace').strip()}")
-
-    def connected(self):
-        return self.writer is not None
 
 
 class KenwoodBackend:
@@ -192,21 +232,31 @@ class KenwoodBackend:
     def __init__(self, target):
         host, _, port = target.rpartition(":")
         self.host, self.port = host or "127.0.0.1", int(port)
-        self.writer = None
+        self.reader = self.writer = None
 
     async def connect(self):
-        _, self.writer = await asyncio.wait_for(
+        self.reader, self.writer = await asyncio.wait_for(
             asyncio.open_connection(self.host, self.port), 5)
         log(f"kenwood: connected to {self.host}:{self.port}")
 
+    async def reset(self):
+        w, self.reader, self.writer = self.writer, None, None
+        if w is not None:
+            w.close()
+
     async def set_tx(self, on):
+        if self.reader is not None:
+            # Discard whatever the rig said; b"" means it hung up, which a
+            # write alone would not notice.
+            try:
+                if await asyncio.wait_for(self.reader.read(4096), 0.02) == b"":
+                    await self.reset()
+            except asyncio.TimeoutError:
+                pass
         if self.writer is None:
             await self.connect()
         self.writer.write(b"TX;" if on else b"RX;")
         await self.writer.drain()
-
-    def connected(self):
-        return self.writer is not None
 
 
 class DryBackend:
@@ -218,61 +268,92 @@ class DryBackend:
     async def set_tx(self, on):
         pass
 
-    def connected(self):
-        return True
+    async def reset(self):
+        pass
 
 
 class Bridge:
+    RETRY_SEC = 0.5
+
     def __init__(self, backend, max_key):
         self.backend = backend
         self.max_key = max_key
         self.holders = set()  # clients currently holding a key
+        # True from the moment a KEY is sent until a release is CONFIRMED:
+        # the radio may be transmitting.
         self.keyed = False
         self.keyed_at = 0.0
         self.lock = asyncio.Lock()
         self.tripped = False
+        self.release_failed = False  # retried by the watchdog
+        self.retry_at = 0.0
         if isinstance(backend, FlexBackend):
             backend.on_power_violation = self.power_violation
 
     async def power_violation(self, rfpower):
-        if self.keyed:
-            log(f"POWER GUARD: rfpower rose to {rfpower} while keyed - "
+        if self.keyed or self.lock.locked():
+            why = ("status link lost" if rfpower is None
+                   else f"rfpower rose to {rfpower}")
+            log(f"POWER GUARD: {why} while keyed - "
                 "forcing RX; clients must UNKEY before keying again")
             self.tripped = True
             await self.update()
 
     async def update(self):
-        want = bool(self.holders) and not self.tripped
-        if want == self.keyed:
-            return
+        """Bring the radio to the wanted state. Holders and trips can change
+        while a command is in flight, so look again after each one."""
         async with self.lock:
-            try:
-                await self.backend.set_tx(want)
-            except PermissionError as e:
-                log(f"REFUSED KEY: {e}")
-                return
-            except (OSError, asyncio.TimeoutError, ConnectionError) as e:
-                log(f"{self.backend.name}: {'KEY' if want else 'UNKEY'} "
-                    f"failed: {e}")
-                self.backend.writer = None
-                if want:
+            while True:
+                want = (bool(self.holders) and not self.tripped
+                        and not self.release_failed)
+                if want == self.keyed:
                     return
-            self.keyed = want
+                if not await self._apply(want):
+                    return
+
+    async def _apply(self, want):
+        if want:
+            self.keyed_at = time.monotonic()
+        try:
+            await self.backend.set_tx(want)
+        except PermissionError as e:
+            log(f"REFUSED KEY: {e}")
+            return False
+        except Exception as e:  # any failure leaves the radio's state unknown
+            log(f"{self.backend.name}: {'KEY' if want else 'UNKEY'} "
+                f"failed: {e or type(e).__name__}")
+            await self.backend.reset()
             if want:
-                self.keyed_at = time.monotonic()
-                log(f"TX  ({len(self.holders)} holder(s))")
-            else:
-                log(f"RX  (keyed {time.monotonic() - self.keyed_at:.1f} s)")
+                # A KEY that timed out may still have been obeyed.
+                self.keyed = True
+                self.tripped = True
+                return True  # release it now
+            if not self.release_failed:
+                log("RADIO MAY STILL BE TRANSMITTING - retrying the release")
+            self.release_failed = True
+            self.retry_at = time.monotonic() + self.RETRY_SEC
+            return False
+        self.keyed = want
+        if want:
+            log(f"TX  ({len(self.holders)} holder(s))")
+        else:
+            self.release_failed = False
+            log(f"RX  (keyed {time.monotonic() - self.keyed_at:.1f} s)")
+        return True
 
     async def watchdog(self):
         while True:
             await asyncio.sleep(0.25)
-            if self.keyed and time.monotonic() - self.keyed_at > self.max_key:
+            if self.release_failed:
+                if time.monotonic() >= self.retry_at:
+                    await self.update()
+            elif (self.keyed and not self.tripped
+                  and time.monotonic() - self.keyed_at > self.max_key):
                 log(f"WATCHDOG: keyed > {self.max_key:.0f} s, forcing RX; "
                     "clients must UNKEY before keying again")
                 self.tripped = True
                 await self.update()
-            if self.tripped and not self.holders:
+            if self.tripped and not self.holders and not self.keyed:
                 self.tripped = False
 
     async def client(self, reader, writer):
@@ -302,17 +383,23 @@ class Bridge:
             log(f"client {tag} disconnected")
             writer.close()
 
-    async def shutdown(self):
+    async def shutdown(self, attempts=10):
+        """Release the radio. False: it could not be confirmed."""
         self.holders.clear()
         self.tripped = True
-        if self.keyed:
-            await self.update()
-        elif self.backend.connected():
-            # Belt and braces: never leave the radio in TX on exit.
-            try:
-                await self.backend.set_tx(False)
-            except Exception:
-                pass
+        # Belt and braces: released even if we believe it already is.
+        async with self.lock:
+            # A command cut off by the exit may still be answered; that
+            # answer must not pass for the release's.
+            await self.backend.reset()
+            self.keyed = True
+            self.keyed_at = self.keyed_at or time.monotonic()
+            for n in range(attempts):
+                if n:
+                    await asyncio.sleep(self.RETRY_SEC)
+                if await self._apply(False):
+                    return True
+        return False
 
 
 async def main_async(args):
@@ -340,8 +427,12 @@ async def main_async(args):
     await stop.wait()
     wd.cancel()
     server.close()
-    await bridge.shutdown()
-    log("stopped (radio unkeyed)")
+    if await bridge.shutdown():
+        log("stopped (radio unkeyed)")
+        return 0
+    log("stopped, but the radio did NOT confirm the release: "
+        "CHECK THAT IT IS NOT TRANSMITTING")
+    return 1
 
 
 def main():
@@ -387,11 +478,10 @@ def main():
         ap.error("one of --radio, --kenwood, --dry-run is required "
                  "(find the radio with --discover)")
     try:
-        asyncio.run(main_async(args))
+        return asyncio.run(main_async(args))
     except (OSError, asyncio.TimeoutError, ConnectionError) as e:
         print(f"flexptt: {e}", file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

@@ -45,6 +45,7 @@ TEST_CASE(config_roundtrip_all_keys) {
   c.pttMethod = PttMethod::Tcp;
   c.pttTarget = "127.0.0.1:4533";
   c.pttLeadMs = 80;
+  c.pttOtherLine = PttOtherLine::High;
   c.family = Family::Mid;
   c.ultraEnable = true;
   c.mode = 7;
@@ -73,6 +74,7 @@ TEST_CASE(config_roundtrip_all_keys) {
   CHECK(d.pttMethod == PttMethod::Tcp);
   CHECK_EQ(d.pttTarget, "127.0.0.1:4533");
   CHECK_EQ(d.pttLeadMs, 80);
+  CHECK(d.pttOtherLine == PttOtherLine::High);
   CHECK(d.family == Family::Mid);
   CHECK(d.ultraEnable);
   CHECK_EQ(d.mode, 7);
@@ -154,6 +156,34 @@ TEST_CASE(config_bad_values_keep_defaults) {
   CHECK(c.harq == HarqMode::Ir);
   CHECK_EQ(c.maxRetries, 10);
   CHECK_EQ(c.dataPort, kPortData);
+  std::remove(path.c_str());
+}
+
+// Numbers that parse but make no sense used to be taken: port 70000 became
+// 4464, a watchdog of 0 turned the watchdog off, a NaN gain muted TX.
+TEST_CASE(config_out_of_range_values_keep_defaults) {
+  auto path = tmpPath("range");
+  {
+    std::ofstream f(path);
+    f << "[tcp]\ndata_port = 70000\nctrl_port = -1\nvoice_port = 12x\n"
+      << "[modem]\ntx_watchdog_s = 0\nmax_retries = 0\n"
+      << "[audio]\ninput_gain_db = nan\noutput_gain_db = inf\n"
+      << "[station]\ncw_wpm = 0\n"
+      << "[ptt]\nbaud = 0\nother_line = sideways\n";
+  }
+  const Config d;
+  Config c;
+  CHECK(c.load(path));
+  CHECK_EQ(c.dataPort, d.dataPort);
+  CHECK_EQ(c.ctrlPort, d.ctrlPort);
+  CHECK_EQ(c.voicePort, d.voicePort);
+  CHECK_NEAR(c.txWatchdogSec, d.txWatchdogSec, 1e-12);
+  CHECK_EQ(c.maxRetries, d.maxRetries);
+  CHECK_NEAR(c.inputGainDb, 0.0, 1e-12);
+  CHECK_NEAR(c.outputGainDb, 0.0, 1e-12);
+  CHECK_EQ(c.cwWpm, d.cwWpm);
+  CHECK_EQ(c.pttBaud, d.pttBaud);
+  CHECK(c.pttOtherLine == PttOtherLine::Leave);
   std::remove(path.c_str());
 }
 

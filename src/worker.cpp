@@ -28,9 +28,9 @@ constexpr size_t kChunkSamples = size_t(kFftAudio) + 192;
 constexpr double kPttPlayoutMarginSec = 0.010;
 // Interval between retries of a PTT release the driver refused.
 constexpr double kPttUnkeyRetrySec = 0.25;
-// Idle time before settings deferred during a session are applied by an
-// engine rebuild (lets post-session traffic such as the CW ID go first).
-constexpr double kDeferredRebuildIdleSec = 10.0;
+// Samples waiting this long in the TX ring with none taken: the sound
+// device is gone (a callback period is a few milliseconds).
+constexpr double kTxSinkDeadSec = 1.0;
 
 // RX capture-window retry ladder (baseband seconds after the detected
 // preamble start): the frame length is unknown until the self-describing
@@ -136,6 +136,7 @@ ModemWorker::ModemWorker(const Config& cfg, Clock& clock, SampleRing& rxRing,
              chanMemPath_.c_str());
   }
   rebuildEngine();
+  rebuildPttLocked();
 }
 
 ModemWorker::~ModemWorker() {
@@ -311,18 +312,35 @@ void ModemWorker::maybeSaveChanMemLocked(double now) {
 void ModemWorker::pttKeyLocked(double now) {
   if (pttKeyed_) return;
   pttKeyed_ = true;
-  // With a release still failing the rig never actually unkeyed: the
-  // watchdog keeps timing from the original key-up.
-  if (!pttUnkeyPending_) {
+  // With a release still failing the rig may never actually have unkeyed:
+  // the watchdog keeps timing from the original key-up. That needs a
+  // driver that DID key: one that never worked (missing port, no server)
+  // carried the first burst's time for ever, and every burst more than
+  // tx_watchdog_s later was cut short.
+  if (!pttUnkeyPending_ || !pttRigKeyed_) {
     pttKeyedAt_ = now;
     txWatchdogTripped_ = false;
   }
   pttUnkeyPending_ = false;
-  if (ptt_ && !ptt_->key()) {
-    SKW_WARN("ptt: %s key failed: %s", ptt_->name(),
+  pttKeyFailed_ = false;
+  pttKeyRetryAt_ = now;
+  pttAssertLocked();
+  working_.ptt = true;
+}
+
+void ModemWorker::pttAssertLocked() {
+  if (!ptt_) return;
+  if (ptt_->key()) {
+    if (pttKeyFailed_) SKW_INFO("ptt: %s keyed on retry", ptt_->name());
+    pttKeyFailed_ = false;
+    pttRigKeyed_ = true;
+    return;
+  }
+  if (!pttKeyFailed_) {
+    SKW_WARN("ptt: %s key failed: %s (retrying)", ptt_->name(),
              ptt_->lastError().c_str());
   }
-  working_.ptt = true;
+  pttKeyFailed_ = true;
 }
 
 void ModemWorker::pttUnkeyLocked() {
@@ -342,11 +360,19 @@ void ModemWorker::pttUnkeyLocked() {
   } else {
     if (pttUnkeyPending_) SKW_INFO("ptt: release succeeded on retry");
     pttUnkeyPending_ = false;
+    pttRigKeyed_ = false;
   }
   working_.ptt = pttUnkeyPending_;
 }
 
 void ModemWorker::pttRetryUnkeyLocked(double now) {
+  // A key() that failed is retried too, or a PTT server that restarted
+  // between bursts cost the whole next burst.
+  if (pttKeyed_ && pttKeyFailed_ &&
+      now - pttKeyRetryAt_ >= kPttUnkeyRetrySec) {
+    pttKeyRetryAt_ = now;
+    pttAssertLocked();
+  }
   if (!pttUnkeyPending_ || pttKeyed_) return;
   if (now - pttUnkeyRetryAt_ < kPttUnkeyRetrySec) return;
   pttUnkeyRetryAt_ = now;
@@ -371,8 +397,10 @@ void ModemWorker::rebuildPttLocked() {
     pttUnkeyPending_ = false;
     working_.ptt = false;
   }
+  pttRigKeyed_ = false;
   ptt_.reset();
-  ptt_ = makePttDriver(cfg_.pttMethod, cfg_.pttTarget, cfg_.pttBaud);
+  ptt_ = makePttDriver(cfg_.pttMethod, cfg_.pttTarget, cfg_.pttBaud,
+                       cfg_.pttOtherLine);
   if (cfg_.pttMethod != PttMethod::None && !ptt_->healthy()) {
     SKW_WARN("ptt: %s unavailable (%s) - transmitting without keying",
              ptt_->name(), ptt_->lastError().c_str());
@@ -405,8 +433,7 @@ void ModemWorker::pttWatchdogLocked(double now) {
             now - pttKeyedAt_, cfg_.txWatchdogSec);
   txWatchdogTripped_ = true;
   pttUnkeyLocked();
-  txPending_.clear();
-  txPendingOff_ = 0;
+  cutTxLocked();
   txTestUntil_ = 0.0;
   {
     std::lock_guard lock(bridgeMutex_);
@@ -414,7 +441,79 @@ void ModemWorker::pttWatchdogLocked(double now) {
   }
 }
 
+// Everything staged or already in the TX ring: never played.
+void ModemWorker::cutTxLocked() {
+  txPending_.clear();
+  txPendingOff_ = 0;
+  txTestBurst_ = false;
+  tx_.discardWritten();
+}
+
+// PTT is released when the TX ring drains - so a sound device that stopped
+// (USB codec unplugged, driver stalled) held the transmitter keyed until
+// the watchdog, 120 s by default, and the modem stayed mute afterwards
+// without a word. A device takes samples every few milliseconds: samples
+// that wait kTxSinkDeadSec without one being taken have no device. Times
+// are read here, not passed in: a pass can spend seconds decoding.
+void ModemWorker::checkTxSinkLocked() {
+  const double now = nowSec();
+  const size_t pos = tx_.consumerPos();
+  const bool moved = pos != txSinkPos_;
+  const bool lost = audioLost_.load();
+  if (moved || (tx_.readAvailable() == 0 && !txSinkDead_)) {
+    txSinkPos_ = pos;
+    txSinkAt_ = now;
+  }
+  if (txSinkDead_) {
+    if (moved && !lost) {
+      txSinkDead_ = false;
+      SKW_INFO("tx: sound device is running again");
+      std::lock_guard lock(bridgeMutex_);
+      notes_.push_back("EVT:AUDIO OK");
+    } else if (tx_.readAvailable() == 0 && tx_.writeAvailable() > 0) {
+      // One silent sample for a revived device to take.
+      const float probe = 0.0f;
+      tx_.write({&probe, 1});
+    }
+    return;
+  }
+  if (!lost && now - txSinkAt_ < kTxSinkDeadSec) return;
+  txSinkDead_ = true;
+  SKW_ERROR("tx: sound device stopped%s", pttKeyed_ ? " - releasing PTT" : "");
+  pttUnkeyLocked();
+  cutTxLocked();
+  txTestUntil_ = 0.0;
+  std::lock_guard lock(bridgeMutex_);
+  notes_.push_back("EVT:AUDIO LOST");
+}
+
+// What a rebuild would destroy: frames queued for the air (the rest of a
+// broadcast), an owed CW ID, the session-end bookkeeping, and a state
+// change nobody has been told about yet. Audio already staged is not at
+// risk - it no longer belongs to the engine.
+bool ModemWorker::rebuildSafeLocked() const {
+  return engine_->state() == FsmState::Idle && lastState_ == FsmState::Idle &&
+         engine_->airClean();
+}
+
+void ModemWorker::requestRebuildLocked() {
+  engineRebuildPending_ = true;
+  if (rebuildSafeLocked()) rebuildEngine();
+}
+
+bool ModemWorker::settingsInForceLocked() {
+  if (engineRebuildPending_ && rebuildSafeLocked()) rebuildEngine();
+  return !engineRebuildPending_;
+}
+
 void ModemWorker::rebuildEngine() {
+  // Data the application already gave us, and anything the old engine has
+  // delivered, outlive the engine.
+  std::optional<LinkEngine::TxCarryover> carry;
+  if (engine_) {
+    drainEngineOutputsLocked();
+    carry = engine_->takeTxCarryover();
+  }
   // Numerology profile FIRST: every DSP object constructed below reads
   // the active band's family plans and center.
   setActiveBand(cfg_.band);
@@ -463,6 +562,7 @@ void ModemWorker::rebuildEngine() {
   }
 #endif
   engine_.emplace(std::move(ec));
+  if (carry) engine_->adoptTxCarryover(std::move(*carry));
   // The constellation tap costs a divide per symbol and an allocation
   // per frame, so it is paid for only when something renders it.
   engine_->setWantConstellation(cfg_.guiEnabled);
@@ -471,10 +571,9 @@ void ModemWorker::rebuildEngine() {
                          nowSec());
   }
   monitor_.emplace(cfg_.family);
-  // Physical keying follows the config; releasing the old driver first
-  // guarantees a method change cannot strand a keyed transmitter.
-  if (ptt_) pttUnkeyLocked();
-  rebuildPttLocked();
+  // The PTT driver is left alone: a burst may be on air (CQ, beacon,
+  // broadcast and TXTEST all run while the FSM is idle), and releasing
+  // here cut it off. PTT settings rebuild the driver themselves (pttSet).
   engineRebuildPending_ = false;  // whatever was deferred is applied now
   det_ = ChirpDetector(cfg_.family);
   detAlt_.reset();
@@ -1030,6 +1129,7 @@ TxImpair parseTxImpair() {
 }  // namespace
 
 void ModemWorker::pumpTxLocked(double now) {
+  checkTxSinkLocked();
   // New burst from the engine (only once the previous one fully left).
   if (txPendingOff_ >= txPending_.size()) {
     txPending_.clear();
@@ -1052,6 +1152,8 @@ void ModemWorker::pumpTxLocked(double now) {
     } else if (burst) {
       txTestBurst_ = false;
     }
+    // No sound device: the engine keeps its timers, nothing is keyed.
+    if (txSinkDead_) burst.reset();
     if (burst) {
       static const bool txDbg = getenv("SKW_TX_DEBUG") != nullptr;
       if (txDbg) {
@@ -1129,6 +1231,10 @@ void ModemWorker::pumpTxLocked(double now) {
     const size_t n = std::min(tx_.writeAvailable(),
                               txPending_.size() - txPendingOff_);
     if (n > 0) {
+      if (tx_.readAvailable() == 0) {  // the device's time starts now
+        txSinkPos_ = tx_.consumerPos();
+        txSinkAt_ = nowSec();
+      }
       std::span<const float> out(txPending_.data() + txPendingOff_, n);
       tx_.write(out);
       txTotal_ += n;
@@ -1147,12 +1253,16 @@ void ModemWorker::pumpTxLocked(double now) {
     // last OFDM symbols off the air (virtual cables have ~0 latency, so
     // no test saw it; the failure class that sank the RIA modem on air).
     if (pttKeyed_ && tx_.readAvailable() == 0) {
-      if (txDrainedAt_ < 0.0) txDrainedAt_ = now;
+      // Read the clock AFTER seeing the ring empty. `now` predates this
+      // pass's decode, which can outlast the drain itself: the decode
+      // time then counted as playout and the key dropped early.
+      const double drainedNow = nowSec();
+      if (txDrainedAt_ < 0.0) txDrainedAt_ = drainedNow;
       // The margin covers pipeline stages a real driver's latency figure
       // omits; with no reported latency (file backends, the simulated
       // test worlds) there is no device pipeline and none is added.
       const double lat = outLatencySec_.load();
-      if (now - txDrainedAt_ >= (lat > 0.0 ? lat + kPttPlayoutMarginSec : 0.0)) {
+      if (drainedNow - txDrainedAt_ >= (lat > 0.0 ? lat + kPttPlayoutMarginSec : 0.0)) {
         pttUnkeyLocked();
         txDrainedAt_ = -1.0;
       }
@@ -1290,7 +1400,7 @@ size_t ModemWorker::processChunk() {
   engine_->setTxQueueSec(
       (double(txPending_.size() - txPendingOff_) + double(tx_.readAvailable())) /
       double(kFsAudio));
-  pumpTxLocked(now);
+  pumpTxLocked(nowSec());  // not `now`: the decode above can take seconds
   maybeSaveChanMemLocked(now);  // before the state check: see there
   pttRetryUnkeyLocked(now);
   drainEngineOutputsLocked();
@@ -1345,17 +1455,15 @@ void ModemWorker::applyDeferredLocked(double now) {
   const bool txQuiet = !pttKeyed_ && txPendingOff_ >= txPending_.size() &&
                        tx_.readAvailable() == 0;
   if (pttRebuildPending_ && txQuiet) rebuildPttLocked();
-  if (engine_->state() != FsmState::Idle) {
-    idleSince_ = -1.0;
-    return;
-  }
-  if (idleSince_ < 0.0) idleSince_ = now;
-  // Rebuild only once the engine has settled: a just-ended session may
-  // still owe its post-session CW ID, and a rebuild would drop it.
-  if (engineRebuildPending_ && txQuiet && engine_->idleClean() &&
-      now - idleSince_ >= kDeferredRebuildIdleSec) {
-    SKW_INFO("worker: applying deferred settings (MAXMODE/CWID)");
+  if (engineRebuildPending_ && rebuildSafeLocked()) {
+    SKW_INFO("worker: applying deferred settings");
     rebuildEngine();
+  }
+  if (!pendingCall_.empty() && !engineRebuildPending_) {
+    if (engine_->state() == FsmState::Idle && !txBlockedLocked()) {
+      engine_->connectTo(pendingCall_, now);
+    }
+    pendingCall_.clear();
   }
 }
 
@@ -1433,7 +1541,7 @@ bool ModemWorker::setMyCall(const std::string& call) {
   auto v = validateCallsign(call);
   if (!v) return false;
   cfg_.callsign = *v;
-  rebuildEngine();
+  requestRebuildLocked();
   return true;
 }
 
@@ -1441,12 +1549,20 @@ bool ModemWorker::connectTo(const std::string& call) {
   std::lock_guard lock(modemMutex_);
   if (txBlockedLocked() || engine_->state() != FsmState::Idle) return false;
   if (!validateCallsign(call)) return false;
+  if (!settingsInForceLocked()) {
+    pendingCall_ = call;  // placed by applyDeferredLocked
+    return true;
+  }
   engine_->connectTo(call, nowSec());
   return true;
 }
 
 bool ModemWorker::disconnect() {
   std::lock_guard lock(modemMutex_);
+  if (!pendingCall_.empty()) {
+    pendingCall_.clear();
+    return true;
+  }
   if (engine_->state() == FsmState::Idle) return false;
   engine_->disconnect(nowSec());
   return true;
@@ -1454,7 +1570,13 @@ bool ModemWorker::disconnect() {
 
 void ModemWorker::abortSession() {
   std::lock_guard lock(modemMutex_);
+  pendingCall_.clear();
   engine_->abortSession(nowSec());
+  // The operator's stop button: whatever is on air ends now, not when the
+  // staged burst (up to ~55 s in the deep tier) has played out. PTT then
+  // follows by the normal release path.
+  txTestUntil_ = 0.0;
+  cutTxLocked();
 }
 
 void ModemWorker::setListen(bool on) {
@@ -1496,7 +1618,7 @@ bool ModemWorker::setFamily(const std::string& fam) {
   if (!f) return false;
   if (*f == Family::Ultra && !cfg_.ultraEnable) return false;
   cfg_.family = *f;
-  rebuildEngine();
+  requestRebuildLocked();
   return true;
 }
 
@@ -1510,12 +1632,8 @@ bool ModemWorker::setMaxMode(int mode) {
   if (mode < kFirstMode || mode > bandMaxMode(cfg_.band)) return false;
   cfg_.maxMode = mode;
   // A live session keeps its negotiated ceiling; the new one applies as
-  // soon as the engine is idle again (applyDeferredLocked).
-  if (engine_->state() == FsmState::Idle) {
-    rebuildEngine();
-  } else {
-    engineRebuildPending_ = true;
-  }
+  // soon as the engine is idle again.
+  requestRebuildLocked();
   return true;
 }
 
@@ -1553,6 +1671,7 @@ std::string ModemWorker::version() { return SKW_VERSION; }
 bool ModemWorker::cq() {
   std::lock_guard lock(modemMutex_);
   if (txBlockedLocked() || engine_->state() != FsmState::Idle) return false;
+  if (!settingsInForceLocked()) return false;
   engine_->sendCq();
   // CQ implies listening for answers - the same (persisted) switch as
   // LISTEN ON, so STATUS, the GUI and the saved config all agree.
@@ -1564,6 +1683,7 @@ bool ModemWorker::cq() {
 bool ModemWorker::beacon() {
   std::lock_guard lock(modemMutex_);
   if (txBlockedLocked() || engine_->state() != FsmState::Idle) return false;
+  if (!settingsInForceLocked()) return false;
   engine_->sendBeacon(kBeaconSnrUnknownDb);
   return true;
 }
@@ -1571,6 +1691,9 @@ bool ModemWorker::beacon() {
 bool ModemWorker::bcast(const std::vector<uint8_t>& payload) {
   std::lock_guard lock(modemMutex_);
   if (txBlockedLocked()) return false;
+  if (engine_->state() == FsmState::Idle && !settingsInForceLocked()) {
+    return false;
+  }
   return engine_->sendBroadcast(payload);
 }
 
@@ -1582,11 +1705,7 @@ bool ModemWorker::cwId() {
 void ModemWorker::setCwId(bool on) {
   std::lock_guard lock(modemMutex_);
   cfg_.cwId = on;
-  if (engine_->state() == FsmState::Idle) {
-    rebuildEngine();
-  } else {
-    engineRebuildPending_ = true;  // applied once idle (applyDeferredLocked)
-  }
+  requestRebuildLocked();  // mid-session: applied once idle
 }
 
 std::string ModemWorker::modeStr() {
@@ -1643,7 +1762,7 @@ bool ModemWorker::setHarq(const std::string& m) {
   auto h = harqModeFromString(m);
   if (!h) return false;
   cfg_.harq = *h;
-  rebuildEngine();
+  requestRebuildLocked();
   return true;
 }
 
@@ -1681,7 +1800,7 @@ bool ModemWorker::setFeature(const std::string& name, bool on) {
   } else {
     return false;
   }
-  rebuildEngine();
+  requestRebuildLocked();
   return true;
 }
 
@@ -1840,7 +1959,7 @@ bool ModemWorker::setEncryption(bool on) {
     return false;
   }
   cfg_.cryptoEnabled = on;
-  rebuildEngine();
+  requestRebuildLocked();
   return true;
 #else
   (void)on;
@@ -1854,7 +1973,7 @@ bool ModemWorker::setPsk(const std::string& hex) {
   if (engine_->state() != FsmState::Idle) return false;
   if (hex.size() != kPskBytes * 2 || !hexDecode(hex)) return false;
   cfg_.cryptoPsk = hex;
-  rebuildEngine();
+  requestRebuildLocked();
   return true;
 #else
   (void)hex;
@@ -1964,6 +2083,9 @@ bool ModemWorker::voiceStart() {
 #ifdef SKW_HAVE_VOICE
   std::lock_guard lock(modemMutex_);
   if (txBlockedLocked() || voiceMode_ == VoiceMode::Off) return false;
+  if (engine_->state() == FsmState::Idle && !settingsInForceLocked()) {
+    return false;
+  }
   if (voiceMode_ == VoiceMode::Broadcast) {
     // voice.broadcast_mode (was read from the INI and never used); auto =
     // the most robust mode that carries a codec in this family.
@@ -2080,7 +2202,8 @@ bool ModemWorker::pttSet(const std::string& key, const std::string& val) {
     rebuildPttLocked();
     return true;
   }
-  const int n = atoi(val.c_str());
+  int n = 0;
+  if (!parseInteger(val, n)) return false;
   if (key == "BAUD") {
     if (n <= 0) return false;
     cfg_.pttBaud = n;

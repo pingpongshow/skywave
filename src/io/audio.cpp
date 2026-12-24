@@ -2,6 +2,8 @@
 
 #include <portaudio.h>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -44,7 +46,7 @@ class DeviceBackend final : public AudioBackend {
     // A missing named device is an error, never a silent fallback - the
     // default output is the speakers, not the radio.
     if (!cfg_.inputName.empty()) {
-      inP.device = findAudioDevice(cfg_.inputName, /*input=*/true);
+      inP.device = resolveNamed(cfg_.inputDevice, cfg_.inputName, true);
       if (inP.device < 0) {
         SKW_ERROR("audio: input device '%s' not found",
                   cfg_.inputName.c_str());
@@ -52,7 +54,7 @@ class DeviceBackend final : public AudioBackend {
       }
     }
     if (!cfg_.outputName.empty()) {
-      outP.device = findAudioDevice(cfg_.outputName, /*input=*/false);
+      outP.device = resolveNamed(cfg_.outputDevice, cfg_.outputName, false);
       if (outP.device < 0) {
         SKW_ERROR("audio: output device '%s' not found",
                   cfg_.outputName.c_str());
@@ -97,6 +99,11 @@ class DeviceBackend final : public AudioBackend {
       SKW_ERROR("portaudio start: %s", Pa_GetErrorText(err));
       return false;
     }
+    inName_ = inInfo->name ? inInfo->name : "";
+    outName_ = outInfo->name ? outInfo->name : "";
+    beatsSeen_ = beats_.load(std::memory_order_relaxed);
+    // Some devices take a few seconds to deliver the first callback.
+    beatAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     if (const PaStreamInfo* si = Pa_GetStreamInfo(stream_)) {
       outLatencySec_ = si->outputLatency;
     }
@@ -110,7 +117,10 @@ class DeviceBackend final : public AudioBackend {
 
   void stop() override {
     if (stream_) {
-      Pa_StopStream(stream_);
+      // Pa_StopStream waits for the queued buffers to play, which a device
+      // that is gone never does.
+      if (alive()) Pa_StopStream(stream_);
+      else Pa_AbortStream(stream_);
       Pa_CloseStream(stream_);
       stream_ = nullptr;
     }
@@ -122,7 +132,36 @@ class DeviceBackend final : public AudioBackend {
 
   bool finished() override { return false; }
 
+  // An unplugged device does not reliably end the stream: some drivers
+  // report it active for ever and just stop calling back. So the callback
+  // count must move as well.
+  bool alive() override {
+    if (!stream_ || Pa_IsStreamActive(stream_) != 1) return false;
+    const auto now = std::chrono::steady_clock::now();
+    const uint32_t beats = beats_.load(std::memory_order_relaxed);
+    if (beats != beatsSeen_) {
+      beatsSeen_ = beats;
+      beatAt_ = now;
+    }
+    return now - beatAt_ < std::chrono::milliseconds(kDeadAfterMs);
+  }
+  std::string inputName() const override { return inName_; }
+  std::string outputName() const override { return outName_; }
+
  private:
+  static constexpr int kDeadAfterMs = 1500;
+
+  static int resolveNamed(int index, const std::string& name, bool input) {
+    if (index >= 0 && index < Pa_GetDeviceCount()) {
+      const PaDeviceInfo* d = Pa_GetDeviceInfo(index);
+      if (d && d->name && name == d->name &&
+          (input ? d->maxInputChannels : d->maxOutputChannels) > 0) {
+        return index;
+      }
+    }
+    return findAudioDevice(name, input);
+  }
+
   // Hard real-time context: no allocation, no locks, no logging.
   static int paCallback(const void* input, void* output, unsigned long frames,
                         const PaStreamCallbackTimeInfo*,
@@ -130,6 +169,7 @@ class DeviceBackend final : public AudioBackend {
     auto* self = static_cast<DeviceBackend*>(user);
     const float* in = static_cast<const float*>(input);
     float* out = static_cast<float*>(output);
+    self->beats_.fetch_add(1, std::memory_order_relaxed);
 
     if (in) {
       float scaled[kFramesPerBuffer];
@@ -157,6 +197,10 @@ class DeviceBackend final : public AudioBackend {
   double outLatencySec_ = 0.0;
   PaStream* stream_ = nullptr;
   bool paUp_ = false;
+  std::string inName_, outName_;
+  std::atomic<uint32_t> beats_{0};  // callbacks run
+  uint32_t beatsSeen_ = 0;          // alive()'s last look at beats_
+  std::chrono::steady_clock::time_point beatAt_{};
 };
 
 // --------------------------------------------------------------- file backend

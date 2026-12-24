@@ -205,6 +205,32 @@ TEST_CASE(instrument_taps_reach_telemetry) {
   CHECK(t.maskBits[0] == 0xFF);
 }
 
+// A device request carries the NAME: an index means another device once
+// the list has changed.
+TEST_CASE(gui_audio_request_names_devices) {
+  Fixture f;
+  Gui& g = f.gui;
+  g.setAudioDevices({{3, "Codec", 1, 0, false, false},
+                     {5, "Codec", 0, 2, false, false}});
+  g.setAudioSelection(3, 5);
+  g.actAudioApply();
+  auto r = g.takeAudioRequest();
+  CHECK(r.has_value() && !r->rescan);
+  CHECK_EQ(r->inName, std::string("Codec"));
+  CHECK_EQ(r->outDev, 5);
+  CHECK(!g.takeAudioRequest().has_value());
+  g.setAudioSelection(-1, -1);  // system default
+  g.actAudioApply();
+  r = g.takeAudioRequest();
+  CHECK(r.has_value() && r->inName.empty() && r->outDev == -1);
+  g.setAudioSelection(3, Gui::kMissingDevice);
+  g.actAudioApply();
+  CHECK(!g.takeAudioRequest().has_value());
+  g.actAudioRescan();
+  r = g.takeAudioRequest();
+  CHECK(r.has_value() && r->rescan);
+}
+
 SKYTEST_MAIN
 
 // Every widget action, driven exactly as a click drives it (the async

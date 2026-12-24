@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -55,6 +56,23 @@ bool parseInt(const std::string& v, int& out);
 
 }  // namespace
 
+bool parseInteger(const std::string& v, int& out) {
+  try {
+    size_t pos = 0;
+    int x = std::stoi(v, &pos);
+    if (pos != v.size()) return false;
+    out = x;
+    return true;
+  } catch (...) { return false; }
+}
+
+bool parsePort(const std::string& v, uint16_t& out) {
+  int p = 0;
+  if (!parseInteger(v, p) || p < 0 || p > 65535) return false;
+  out = uint16_t(p);
+  return true;
+}
+
 void parseAudioDevice(const std::string& v, int& index, std::string& name) {
   int x = 0;
   if (parseInt(v, x)) {
@@ -68,21 +86,13 @@ void parseAudioDevice(const std::string& v, int& index, std::string& name) {
 
 namespace {
 
-bool parseInt(const std::string& v, int& out) {
-  try {
-    size_t pos = 0;
-    int x = std::stoi(v, &pos);
-    if (pos != v.size()) return false;
-    out = x;
-    return true;
-  } catch (...) { return false; }
-}
+bool parseInt(const std::string& v, int& out) { return parseInteger(v, out); }
 
 bool parseDouble(const std::string& v, double& out) {
   try {
     size_t pos = 0;
     double x = std::stod(v, &pos);
-    if (pos != v.size()) return false;
+    if (pos != v.size() || !std::isfinite(x)) return false;
     out = x;
     return true;
   } catch (...) { return false; }
@@ -154,6 +164,23 @@ std::optional<PttMethod> pttMethodFromString(std::string s) {
   if (s == "dtr") return PttMethod::Dtr;
   if (s == "vox") return PttMethod::Vox;
   if (s == "tcp") return PttMethod::Tcp;
+  return std::nullopt;
+}
+
+std::string toString(PttOtherLine o) {
+  switch (o) {
+    case PttOtherLine::Low: return "low";
+    case PttOtherLine::High: return "high";
+    case PttOtherLine::Leave: break;
+  }
+  return "leave";
+}
+
+std::optional<PttOtherLine> pttOtherLineFromString(std::string s) {
+  s = lower(std::move(s));
+  if (s == "leave") return PttOtherLine::Leave;
+  if (s == "low") return PttOtherLine::Low;
+  if (s == "high") return PttOtherLine::High;
   return std::nullopt;
 }
 
@@ -247,17 +274,18 @@ void Config::applyEntry(const std::string& full, const std::string& val) {
       else { callsign = kPlaceholderCall; okv = val.empty(); }
     }
     else if (full == "station.cw_id") okv = parseBool(val, cwId);
-    else if (full == "station.cw_wpm") okv = parseInt(val, cwWpm);
+    else if (full == "station.cw_wpm") { int n; okv = parseInt(val, n) && n >= 5 && n <= 60; if (okv) cwWpm = n; }
     else if (full == "audio.input_device") parseAudioDevice(val, inputDevice, inputDeviceName);
     else if (full == "audio.output_device") parseAudioDevice(val, outputDevice, outputDeviceName);
     else if (full == "audio.input_gain_db") okv = parseDouble(val, inputGainDb);
     else if (full == "audio.output_gain_db") okv = parseDouble(val, outputGainDb);
-    else if (full == "tcp.data_port") { int p; okv = parseInt(val, p); if (okv) dataPort = uint16_t(p); }
-    else if (full == "tcp.ctrl_port") { int p; okv = parseInt(val, p); if (okv) ctrlPort = uint16_t(p); }
-    else if (full == "tcp.voice_port") { int p; okv = parseInt(val, p); if (okv) voicePort = uint16_t(p); }
+    else if (full == "tcp.data_port") okv = parsePort(val, dataPort);
+    else if (full == "tcp.ctrl_port") okv = parsePort(val, ctrlPort);
+    else if (full == "tcp.voice_port") okv = parsePort(val, voicePort);
     else if (full == "ptt.method") { auto m = pttMethodFromString(val); okv = m.has_value(); if (m) pttMethod = *m; }
     else if (full == "ptt.target") pttTarget = val;
-    else if (full == "ptt.baud") okv = parseInt(val, pttBaud);
+    else if (full == "ptt.baud") { int b; okv = parseInt(val, b) && b > 0; if (okv) pttBaud = b; }
+    else if (full == "ptt.other_line") { auto o = pttOtherLineFromString(val); okv = o.has_value(); if (o) pttOtherLine = *o; }
     // Lead/tail size silence buffers: a negative value became a huge
     // size_t (bad_alloc), so both are clamped to 0..5000 ms.
     else if (full == "ptt.lead_ms") { okv = parseInt(val, pttLeadMs); pttLeadMs = std::clamp(pttLeadMs, 0, kPttPadMaxMs); }
@@ -293,7 +321,7 @@ void Config::applyEntry(const std::string& full, const std::string& val) {
     }
     else if (full == "modem.cp_mode") okv = parseCpSel(val, cpMode);
     else if (full == "modem.listen") okv = parseBool(val, listen);
-    else if (full == "modem.max_retries") okv = parseInt(val, maxRetries);
+    else if (full == "modem.max_retries") { int n; okv = parseInt(val, n) && n >= 1; if (okv) maxRetries = n; }
     else if (full == "modem.harq") {
       auto h = harqModeFromString(val);
       okv = h.has_value();
@@ -309,7 +337,8 @@ void Config::applyEntry(const std::string& full, const std::string& val) {
     else if (full == "modem.channel_memory") okv = parseBool(val, channelMemory);
     else if (full == "modem.carrier_masking") okv = parseBool(val, carrierMasking);
     else if (full == "modem.resume") okv = parseBool(val, resume);
-    else if (full == "modem.tx_watchdog_s") okv = parseDouble(val, txWatchdogSec);
+    // Zero or less used to switch the watchdog off without a word.
+    else if (full == "modem.tx_watchdog_s") { double w; okv = parseDouble(val, w) && w > 0.0; if (okv) txWatchdogSec = w; }
     else if (full == "crypto.enabled") okv = parseBool(val, cryptoEnabled);
     else if (full == "crypto.psk") {
       // Exactly 32 bytes of hex (what ENCRYPTKEY accepts) or empty. Other
@@ -320,8 +349,8 @@ void Config::applyEntry(const std::string& full, const std::string& val) {
     else if (full == "voice.codec") voiceCodec = lower(val);
     else if (full == "voice.broadcast_mode") okv = parseModeSel(val, voiceBroadcastMode);
     else if (full == "gui.enabled") okv = parseBool(val, guiEnabled);
-    else if (full == "gui.width") okv = parseInt(val, guiWidth);
-    else if (full == "gui.height") okv = parseInt(val, guiHeight);
+    else if (full == "gui.width") { int n; okv = parseInt(val, n) && n >= 0; if (okv) guiWidth = n; }
+    else if (full == "gui.height") { int n; okv = parseInt(val, n) && n >= 0; if (okv) guiHeight = n; }
     else if (full == "log.level") okv = parseInt(val, logLevel);
     else if (full == "log.file") logFile = val;
     else known = false;
@@ -382,6 +411,7 @@ IniEntries Config::toEntries() const {
   put("ptt.method", toString(pttMethod));
   put("ptt.target", pttTarget);
   put("ptt.baud", num(pttBaud));
+  put("ptt.other_line", toString(pttOtherLine));
   put("ptt.lead_ms", num(pttLeadMs));
   put("ptt.tail_ms", num(pttTailMs));
   unknown("ptt");
