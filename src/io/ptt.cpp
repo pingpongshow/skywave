@@ -17,6 +17,9 @@
 
 #include "core/log.hpp"
 #include "core/net.hpp"
+#include <cstdlib>
+#include <memory>
+#include <utility>
 
 namespace skw {
 namespace {

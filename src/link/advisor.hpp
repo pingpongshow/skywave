@@ -12,6 +12,7 @@
 // squares / event counting): same inputs, same advice, no learned state.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 

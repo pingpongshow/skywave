@@ -1,5 +1,7 @@
 #include "dsp/fir.hpp"
 
+#include <algorithm>
+#include <utility>
 #include <cmath>
 
 namespace skw {

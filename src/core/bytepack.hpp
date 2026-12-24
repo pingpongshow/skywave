@@ -2,6 +2,7 @@
 // wire fields little-endian unless a format says otherwise).
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <span>

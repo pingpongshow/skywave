@@ -4,6 +4,7 @@
 // evidence: SKW_ADVISOR defaults to `shadow`, so every engine-level
 // test in the suite (including the Phase-3 ramp) already runs with the
 // Advisor observing.
+#include <cmath>
 #include <cstdlib>
 #include <vector>
 

@@ -6,6 +6,8 @@
 #include <sys/stat.h>
 #endif
 
+#include <optional>
+#include <utility>
 #include <algorithm>
 #include <cctype>
 #include <chrono>

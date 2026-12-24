@@ -1,5 +1,6 @@
 #include "link/frame.hpp"
 
+#include <optional>
 #include <cctype>
 
 #include "core/bytepack.hpp"

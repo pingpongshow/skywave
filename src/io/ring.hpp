@@ -3,6 +3,7 @@
 // construction).
 #pragma once
 
+#include <cstdint>
 #include <atomic>
 #include <cstddef>
 #include <span>

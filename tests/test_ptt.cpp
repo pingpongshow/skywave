@@ -5,6 +5,7 @@
 // drivers are exercised directly, and the watchdog is exercised through
 // the real ModemWorker with an injected clock.
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>

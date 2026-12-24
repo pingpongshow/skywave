@@ -13,6 +13,7 @@
 // once the session is connected - i.e. after capability negotiation.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <optional>

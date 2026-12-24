@@ -12,6 +12,8 @@
 // per-rep thresholding loses ~6 dB of ROC at the NARROW floor.
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <complex>
 #include <span>
 #include <vector>

@@ -4,6 +4,7 @@
 // top (tcp/control.hpp).
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>

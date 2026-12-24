@@ -3,6 +3,7 @@
 // row-major, read column-major.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>

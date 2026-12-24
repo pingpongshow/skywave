@@ -1,5 +1,6 @@
 #include "link/chanclass.hpp"
 
+#include <array>
 #include <algorithm>
 #include <cstdlib>
 #include <string>

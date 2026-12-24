@@ -1,5 +1,7 @@
 #include "proto/pipeline.hpp"
 
+#include <optional>
+#include <utility>
 #include <zstd.h>
 
 #include <algorithm>

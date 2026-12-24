@@ -1,5 +1,10 @@
 #include "link/engine.hpp"
 
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <optional>
+#include <utility>
 #include <algorithm>
 
 #include "core/log.hpp"

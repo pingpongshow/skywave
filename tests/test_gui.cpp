@@ -7,6 +7,7 @@
 // the M5 rule ("every GUI mutation routes through the dispatcher") without
 // needing a window: rendering is checked by running a real window when a
 // display is available (SKW_GUI_WINDOW=1), skipped otherwise.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <string>

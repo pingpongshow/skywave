@@ -1,5 +1,6 @@
 #include "sim/fmradio.hpp"
 
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 #include <complex>

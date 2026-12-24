@@ -9,6 +9,7 @@
 // growing captures (DetectCache keeps the scan incremental).
 #pragma once
 
+#include <cstddef>
 #include <array>
 #include <cstdint>
 #include <memory>

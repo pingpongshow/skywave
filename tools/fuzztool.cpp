@@ -21,6 +21,7 @@
 //   fuzztool rx [--iters N] [--seed S]
 //       receiveFrame on corrupted basebands: truncated, spliced,
 //       clipped, noise-swamped, zero-stretched, plus pure noise/tones.
+#include <utility>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>

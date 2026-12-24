@@ -20,6 +20,7 @@
 // number of baseband samples per chip (12 kHz domain).
 #pragma once
 
+#include <cstddef>
 #include <complex>
 #include <cstdint>
 #include <span>

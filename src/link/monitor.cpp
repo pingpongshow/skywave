@@ -1,5 +1,7 @@
 #include "link/monitor.hpp"
 
+#include <optional>
+#include <utility>
 #include <cstdio>
 
 #include "core/bytepack.hpp"

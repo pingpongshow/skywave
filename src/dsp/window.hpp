@@ -1,6 +1,7 @@
 // Edge ramps (chirp preamble reps).
 #pragma once
 
+#include <cstddef>
 #include <cmath>
 #include <vector>
 

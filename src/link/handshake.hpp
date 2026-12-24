@@ -4,6 +4,7 @@
 // schedule. Pure logic - the FSM drives WHEN, this decides WHAT.
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <variant>

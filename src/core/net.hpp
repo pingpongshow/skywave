@@ -18,6 +18,7 @@
 #endif
 
 #include <cerrno>
+#include <cstddef>
 #include <cstring>
 #include <string>
 

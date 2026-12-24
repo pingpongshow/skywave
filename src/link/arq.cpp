@@ -1,5 +1,10 @@
 #include "link/arq.hpp"
 
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <optional>
+#include <utility>
 #include <algorithm>
 
 namespace skw {

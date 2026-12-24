@@ -5,6 +5,7 @@
 // the worker whenever state changes - they are not responses.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>

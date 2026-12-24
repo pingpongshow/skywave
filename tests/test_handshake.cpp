@@ -1,5 +1,6 @@
 // Handshake policy (ROADMAP 2.3): happy path, every NAK reason, ULTRA
 // fallback schedule, quality-seeded initial mode.
+#include <optional>
 #include <string>
 
 #include "link/amc.hpp"

@@ -1,3 +1,4 @@
+#include <cmath>
 #include <algorithm>
 // CSS frame path (ROADMAP 6.2): chirp-Css preamble -> sync symbols ->
 // SF8 header -> SF(mode) payload, through the full one-shot receiver

@@ -6,6 +6,8 @@
 // endurance scenarios).
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <chrono>
 #include <cmath>
 #include <csignal>

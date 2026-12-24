@@ -20,6 +20,7 @@
 // scorer needs nothing but the manifest. Nothing here touches the link
 // layer: this measures the PHY through a real transmitter, receiver and
 // ionosphere.
+#include <utility>
 #include <portaudio.h>
 
 #include <algorithm>

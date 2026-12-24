@@ -17,6 +17,8 @@
 #pragma once
 #ifdef SKW_HAVE_GUI
 
+#include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <map>

@@ -1,5 +1,7 @@
 #include "link/chanmem.hpp"
 
+#include <optional>
+#include <utility>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>

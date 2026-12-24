@@ -2,6 +2,7 @@
 // response/notification session against a stub backend, plus real-socket
 // loopback for the server plumbing (single-client policy, line framing,
 // data-port byte stream).
+#include <optional>
 #include <cstdio>
 #include <cstring>
 #include <fstream>

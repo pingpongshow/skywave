@@ -2,6 +2,7 @@
 // unknown-key preservation, validation.
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>

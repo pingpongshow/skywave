@@ -3,6 +3,8 @@
 // filters, ALC, PTT switching clips, hum/DC, impulse static, soundcard
 // clock offsets, Watterson path. Includes stress/soak (CI-scaled; set
 // SKW_SOAK=N for the long run) and hostile-audio fuzz.
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>

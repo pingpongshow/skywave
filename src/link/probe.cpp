@@ -1,4 +1,5 @@
 #include "link/probe.hpp"
+#include <optional>
 
 namespace skw {
 

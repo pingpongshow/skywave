@@ -3,6 +3,7 @@
 // between transmitter and receiver.
 #pragma once
 
+#include <cstddef>
 #include <algorithm>
 #include <array>
 #include <cmath>

@@ -3,6 +3,10 @@
 // Scenarios per TESTING.md: connect_floor, bulk_transfer (with injected
 // loss), disconnect_paths. CI runs a scaled bulk size; the full 100 KiB
 // soak is a manual/nightly run of the same scenario.
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <utility>
 #include <cstdio>
 #include <optional>
 #include <span>

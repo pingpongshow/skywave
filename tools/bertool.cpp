@@ -24,6 +24,7 @@
 // the start of each trial's signal) in the channel; the table then also
 // reports the receiver's mean and worst |CFO error| over decoded headers
 // (GAP_CLOSURE_PLAN.md 8.0).
+#include <cstdlib>
 #include <algorithm>
 #include <cctype>
 #include <cmath>

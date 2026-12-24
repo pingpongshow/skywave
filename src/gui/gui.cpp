@@ -21,6 +21,11 @@
 #include "core/strutil.hpp"
 #include "link/frame.hpp"
 #include "imgui.h"
+#include <cstdlib>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <utility>
 
 namespace skw {
 

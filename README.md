@@ -78,7 +78,7 @@ Requirements: CMake 3.20+, a C++20 compiler, pkg-config, and
 | zstd | compression (required) |
 | Codec2 | voice (`ENABLE_VOICE`, on by default; skipped if absent) |
 | SDL2 + OpenGL | GUI (`ENABLE_GUI`, on by default; skipped if absent) |
-| libsodium | encryption (`ENABLE_CRYPTO`, off by default) |
+| libsodium 1.0.19+ | encryption (`ENABLE_CRYPTO`, off by default) |
 
 - macOS: `brew install cmake pkg-config portaudio zstd codec2 sdl2 libsodium`
 - Debian/Ubuntu: `sudo apt install g++ cmake pkg-config portaudio19-dev libzstd-dev libcodec2-dev libsdl2-dev libsodium-dev`

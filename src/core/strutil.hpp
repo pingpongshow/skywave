@@ -2,6 +2,7 @@
 // and GUI: case mapping and hex. Header-only.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>

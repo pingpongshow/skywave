@@ -15,6 +15,7 @@
 // only - see usesVoiceSequence().
 #pragma once
 
+#include <cstddef>
 #include <array>
 #include <cstdint>
 #include <optional>

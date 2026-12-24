@@ -1,5 +1,8 @@
 #include "io/audio.hpp"
 
+#include <algorithm>
+#include <memory>
+#include <utility>
 #include <portaudio.h>
 
 #include <atomic>

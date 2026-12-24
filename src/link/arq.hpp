@@ -5,6 +5,7 @@
 // Pure logic; time injected in seconds.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <optional>

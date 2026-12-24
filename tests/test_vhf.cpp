@@ -2,6 +2,7 @@
 // AMC ramp / transfer / file scenarios under band=vhf-fm, the M7
 // gate - >= 25 kbps net sustained over the flat-channel sim - and the
 // same link through the FM radio emulator (sim/fmradio.hpp).
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>

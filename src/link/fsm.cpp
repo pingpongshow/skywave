@@ -1,5 +1,6 @@
 #include "link/fsm.hpp"
 
+#include <optional>
 #include <algorithm>
 
 namespace skw {

@@ -1,5 +1,6 @@
 // Channel memory (ROADMAP 3.5): EMA store, recommendation clamps,
 // aging, LRU eviction, persistence, lower-of-two START seeding.
+#include <algorithm>
 #include <cstdio>
 #include <string>
 

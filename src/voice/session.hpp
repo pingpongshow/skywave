@@ -5,6 +5,7 @@
 #pragma once
 #ifdef SKW_HAVE_VOICE
 
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <optional>

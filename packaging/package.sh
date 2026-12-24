@@ -25,6 +25,12 @@ linux-*)
   ldd "$build/skywave" | awk '/libcodec2|libsodium/ {print $1, $3}' |
   while read -r so path; do
     cp -L "$path" "$out/lib/$so"
+    chmod u+w "$out/lib/$so"
+    strip --strip-unneeded "$out/lib/$so"
+    if [[ $so == libsodium* && -n ${SODIUM_LICENSE:-} ]]; then
+      cp "$SODIUM_LICENSE" "$out/licenses/libsodium.txt"
+      continue
+    fi
     pkg=$(dpkg -S "$(readlink -f "$path")" | cut -d: -f1)
     { echo "$pkg $(dpkg-query -W -f '${source:Package} ${Version}' "$pkg") (Ubuntu)"; echo
       cat "/usr/share/doc/$pkg/copyright"; } > "$out/licenses/$pkg.txt"

@@ -1,6 +1,9 @@
 // Broadcast + CW ID (ROADMAP 4.5): CQ/BEACON/BCAST_DATA fragmenting and
 // monitor-side reassembly; Morse renderer timing; CW ID emission after
 // disconnect and on the 10-minute in-session cadence.
+#include <algorithm>
+#include <cstdlib>
+#include <utility>
 #include <cmath>
 #include <cstdio>
 #include <string>

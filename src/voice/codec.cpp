@@ -9,6 +9,9 @@
 #include <cstring>
 
 #include "core/bytepack.hpp"
+#include <memory>
+#include <optional>
+#include <utility>
 
 namespace skw {
 namespace {

@@ -1,5 +1,6 @@
 #include "link/mask.hpp"
 
+#include <utility>
 #include <algorithm>
 
 namespace skw {

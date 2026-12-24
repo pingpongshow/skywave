@@ -2,6 +2,9 @@
 // HKDF-SHA256 RFC 5869), the full KEX role-play, tampered-transcript
 // rejection, and AEAD framing properties (tamper, replay window, nonce
 // uniqueness across streams/epochs, epoch grace window).
+#include <algorithm>
+#include <optional>
+#include <utility>
 #include <sodium.h>
 
 #include <cstdio>

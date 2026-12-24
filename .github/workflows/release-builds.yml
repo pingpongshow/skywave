@@ -25,13 +25,25 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y g++-12 cmake ninja-build pkg-config patchelf zip \
-            portaudio19-dev libzstd-dev libsdl2-dev libcodec2-dev libsodium-dev
+            portaudio19-dev libzstd-dev libsdl2-dev libcodec2-dev
+      # Ubuntu 22.04's libsodium has no HKDF, and no AES-GCM on ARM.
+      - if: matrix.crypto == 'ON'
+        run: |
+          curl -fsSLO https://download.libsodium.org/libsodium/releases/libsodium-1.0.20.tar.gz
+          echo "ebb65ef6ca439333c2bb41a0c1990587288da07f6c7fd07cb3a18cc18d30ce19  libsodium-1.0.20.tar.gz" | sha256sum -c
+          tar xzf libsodium-1.0.20.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/libsodium-1.0.20"
+          ./configure --disable-static > /dev/null
+          make -j4 > /dev/null
+          sudo make install > /dev/null
+          sudo ldconfig
+          echo "SODIUM_LICENSE=$PWD/LICENSE" >> "$GITHUB_ENV"
       - run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER=g++-12 -DENABLE_CRYPTO=${{ matrix.crypto }} \
             -DCMAKE_CXX_FLAGS="-ffile-prefix-map=$PWD=." \
             -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
-          cmake --build build
+          cmake --build build -- -k 0
       - run: ctest --test-dir build -j4 --output-on-failure --timeout 3000
         env: { SDL_VIDEODRIVER: dummy }
       - run: packaging/package.sh ${{ matrix.platform }} build ${{ matrix.crypto }}

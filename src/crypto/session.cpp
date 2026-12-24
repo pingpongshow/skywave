@@ -1,6 +1,9 @@
 #ifdef SKW_HAVE_CRYPTO
 
 #include "crypto/session.hpp"
+#include <array>
+#include <optional>
+#include <utility>
 
 #include <sodium.h>
 

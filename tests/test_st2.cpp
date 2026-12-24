@@ -8,6 +8,8 @@
 // simultaneous TX).
 #include "skytest.hpp"
 #include "st2_world.hpp"
+#include <algorithm>
+#include <cstdio>
 
 using namespace skw;
 using namespace st2w;

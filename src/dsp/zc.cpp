@@ -1,5 +1,7 @@
 #include "dsp/zc.hpp"
 
+#include <cstdlib>
+#include <utility>
 #include <algorithm>
 #include <cmath>
 

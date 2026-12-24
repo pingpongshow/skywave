@@ -7,6 +7,7 @@
 // complex baseband. Fully deterministic per seed.
 #pragma once
 
+#include <cstddef>
 #include <complex>
 #include <cstdint>
 #include <span>

@@ -21,6 +21,8 @@
 #include "core/log.hpp"
 #include "core/strutil.hpp"
 #include "link/frame.hpp"
+#include <optional>
+#include <utility>
 
 namespace skw {
 namespace {

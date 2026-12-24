@@ -2,6 +2,8 @@
 // compression threshold/negotiation, coalesce window, exact codeword-
 // budget segmentation, more-fragments reassembly, and large-message
 // round-trips through the full two-modem stack under injected loss.
+#include <algorithm>
+#include <utility>
 #include <cstdio>
 #include <string>
 #include <vector>

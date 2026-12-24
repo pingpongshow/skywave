@@ -1,3 +1,7 @@
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <utility>
 #include <cmath>
 #include <complex>
 #include <vector>

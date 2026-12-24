@@ -5,6 +5,8 @@
 //
 // Speech-quality artifacts: SKW_VOICE_ARTIFACTS=<dir> writes the decoded
 // PCM (and the reference) as raw 8 kHz mono s16le for listening.
+#include <algorithm>
+#include <utility>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>

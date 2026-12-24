@@ -3,6 +3,7 @@
 // that survives link death through RESUME, and the ResumeInvalid fallback
 // to a clean START. (This file held the modem's own file-transfer
 // service, which was removed: the companion app transfers files itself.)
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <utility>

@@ -5,6 +5,7 @@
 // LOWER of the two wins (caller applies std::min).
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>

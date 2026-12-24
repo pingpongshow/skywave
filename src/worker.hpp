@@ -17,6 +17,7 @@
 // worker cannot size the capture up front).
 #pragma once
 
+#include <cstddef>
 #include <atomic>
 #include <cstdint>
 #include <deque>

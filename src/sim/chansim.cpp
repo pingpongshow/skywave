@@ -1,5 +1,6 @@
 #include "sim/chansim.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #include "core/constants.hpp"

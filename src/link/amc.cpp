@@ -1,5 +1,6 @@
 #include "link/amc.hpp"
 
+#include <optional>
 #include <cmath>
 
 #include <algorithm>

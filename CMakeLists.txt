@@ -45,7 +45,7 @@ pkg_check_modules(PORTAUDIO REQUIRED IMPORTED_TARGET portaudio-2.0)
 pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
 
 if(ENABLE_CRYPTO)
-  pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
+  pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium>=1.0.19)
 endif()
 if(ENABLE_VOICE)
   pkg_check_modules(CODEC2 IMPORTED_TARGET codec2)

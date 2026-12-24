@@ -5,6 +5,8 @@
 #include <algorithm>
 
 #include "core/bytepack.hpp"
+#include <optional>
+#include <utility>
 
 namespace skw {
 

@@ -6,6 +6,7 @@
 // stream would be ambiguous); MON: lines always flow.
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>

@@ -13,6 +13,8 @@
 //    retransmissions reproduce the original envelope flags
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <map>
 #include <optional>

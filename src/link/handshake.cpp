@@ -1,5 +1,7 @@
 #include "link/handshake.hpp"
 
+#include <cmath>
+#include <optional>
 #include <algorithm>
 
 #include "link/amc.hpp"

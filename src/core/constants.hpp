@@ -5,6 +5,7 @@
 // v1 profile; a future VHF-FM profile is a second BandProfile instance.
 #pragma once
 
+#include <cstddef>
 #include <array>
 #include <cstdint>
 

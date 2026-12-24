@@ -1,6 +1,7 @@
 // ARQ engine (ROADMAP 2.4): loss/reorder/duplicate matrices, window
 // stalls, adaptive timeout retransmission, max-retries teardown,
 // sequence wrap-around.
+#include <utility>
 #include <vector>
 
 #include "link/arq.hpp"

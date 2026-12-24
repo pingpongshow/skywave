@@ -8,6 +8,8 @@
 // plays B out in real time, then reports how much arrived, how faithfully
 // (correlation against a local Codec2 round trip of the same speech - a
 // perfect channel scores ~1.0) and the latency to first audio.
+#include <optional>
+#include <utility>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>

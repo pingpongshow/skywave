@@ -1,6 +1,7 @@
 // Minimal WAV support: 16-bit PCM and 32-bit float, mono, read/write.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>

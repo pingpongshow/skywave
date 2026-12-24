@@ -12,6 +12,7 @@
 #pragma once
 #ifdef SKW_HAVE_CRYPTO
 
+#include <cstddef>
 #include <array>
 #include <cstdint>
 #include <optional>
