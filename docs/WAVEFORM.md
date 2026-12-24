@@ -649,6 +649,10 @@ Profile contents:
   whole frames content-dependently — including every identical
   retransmission), sent 2.3 dB lower than HF (0.17 RMS) so those peaks
   stay inside full scale
+- These VHF floors are on the safe side: measured again through the
+  converters, every mode but M7 (4%) and M8 (16%) loses under 1% of its
+  frames 1 dB below its entry (`docs/conformance/audio_path_2026-12-24/`).
+  The ladder may therefore climb about 1 dB later than it could.
 - **CCA**: the worker's level-based floor+6 dB busy logic (RSSI-style,
   as specified)
 - **throughput (M7 gate)**: ≥ 25 kbps net sustained measured end-to-end

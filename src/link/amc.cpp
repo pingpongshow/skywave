@@ -138,7 +138,7 @@ bool Amc::modeEligible(uint8_t k, double effSnr,
     if (effSnr < floorDb(cfg_.family, int(k)) + cfg_.naModeAwgnMarginDb) {
       return false;
     }
-  } else if (effSnr < floor + promoteMarginFor(k)) {
+  } else if (effSnr < floor + cfg_.promoteMarginFor(k)) {
     return false;
   }
   const double retry = retryRatio();
@@ -190,13 +190,6 @@ double Amc::failHoldSec(double now) const {
   return std::max(0.0, hold - (now - failAt_));
 }
 
-double Amc::promoteMarginFor(uint8_t k) const {
-  if (k >= cfg_.promoteHighFrom && !std::isnan(cfg_.promoteMarginHighDb)) {
-    return cfg_.promoteMarginHighDb;
-  }
-  return cfg_.promoteMarginDb;
-}
-
 AmcDecision Amc::evaluate(double now) {
   const int bias = advisorBias_;  // one-shot advisor influence
   advisorBias_ = 0;
@@ -231,7 +224,7 @@ AmcDecision Amc::evaluate(double now) {
   // tracker). Failure-driven demotions below need no SNR.
   const bool floorBreak =
       haveLocal_ && operatingFloorDb(mode_) < 90.0 &&
-      eff < operatingFloorDb(mode_) + cfg_.demoteMarginDb +
+      eff < operatingFloorDb(mode_) + cfg_.demoteMarginFor(mode_) +
                 (bias < 0 ? 0.5 : 0.0);
   const bool retryBreak = windowFill_ >= 8 && retry > cfg_.demoteRetryMin;
   const bool failBreak = failStreak_ >= cfg_.demoteFailStreak;

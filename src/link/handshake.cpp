@@ -19,7 +19,7 @@ uint8_t initialModeFromQuality(Family f, double effectiveSnrDb,
     if (floor >= 90.0) continue;  // kFadingNA: never an initial proposal
     // AMC promote margin (amc.hpp): one operating point for the initial
     // proposal and the ladder, in the calibrated table convention.
-    if (effectiveSnrDb < floor + AmcConfig{}.promoteMarginDb) continue;
+    if (effectiveSnrDb < floor + AmcConfig{}.promoteMarginFor(m)) continue;
     // The AMC's M12+ gate. (Inert while kInitialModeCap is M10; kept so
     // the proposal can never undercut the ladder's own rule.)
     if (m >= 12 && worstSelectivity > AmcConfig{}.selectivityMax) continue;

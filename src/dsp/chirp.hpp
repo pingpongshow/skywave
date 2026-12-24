@@ -182,6 +182,7 @@ class ChirpDetector {
   int suppressFast_ = 0;
   int64_t lastEmitStart_ = -1'000'000'000;
 
+  bool insideLongPattern(int64_t g0, bool pairUp, float pairScore) const;
   void finalizeFast(std::vector<ChirpDetection>& out);
   void finalize4(std::vector<ChirpDetection>& out);
 

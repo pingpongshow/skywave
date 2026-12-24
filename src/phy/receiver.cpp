@@ -449,14 +449,45 @@ double cssSyncSnr3kDb(Family family, std::span<const cfloat> x,
   double pow = 0.0, ref = 0.0, refAll = 0.0;
   std::complex<double> cross(0, 0);
   for (const auto& v : b) refAll += std::norm(v);
+  // A steady carrier repeats from symbol to symbol like the signal and was
+  // counted as such. The chirp is flat over its band, so bins standing far
+  // above the median are a carrier: they are left out, with the skirts it
+  // leaks into (symbols are not a whole number of its cycles).
+  const int nAll = 2 * kMax + 1;
+  auto bin = [&](int k) { return size_t(k < 0 ? k + int(L) : k); };
+  std::vector<double> p(static_cast<size_t>(nAll));
   for (int k = -kMax; k <= kMax; ++k) {
-    const size_t i = size_t(k < 0 ? k + int(L) : k);
+    p[size_t(k + kMax)] =
+        0.5 * (std::norm(r1[bin(k)]) + std::norm(r2[bin(k)]));
+  }
+  std::vector<double> sorted(p);
+  std::nth_element(sorted.begin(), sorted.begin() + nAll / 2, sorted.end());
+  const double limit = 10.0 * sorted[size_t(nAll / 2)];
+  std::vector<char> drop(size_t(nAll), 0);
+  int dropped = 0;
+  for (int a = 0; a < nAll; ++a) {
+    if (p[size_t(a)] <= limit) continue;
+    int e = a;
+    while (e < nAll && p[size_t(e)] > limit) ++e;
+    const int skirt = 2 * (e - a) + 4;
+    for (int j = std::max(0, a - skirt); j < std::min(nAll, e + skirt); ++j) {
+      dropped += !drop[size_t(j)];
+      drop[size_t(j)] = 1;
+    }
+    a = e;
+  }
+  // Half the band gone is no carrier (deep selective fading): use it all.
+  const bool notch = dropped <= nAll / 2;
+  if (!notch) dropped = 0;
+  for (int k = -kMax; k <= kMax; ++k) {
+    if (notch && drop[size_t(k + kMax)]) continue;
+    const size_t i = bin(k);
     pow += 0.5 * (std::norm(r1[i]) + std::norm(r2[i]));
     cross += std::complex<double>(r2[i] * std::conj(r1[i]));
     ref += std::norm(b[i]);
   }
   const double L2 = double(L) * double(L);
-  const double nBins = 2.0 * kMax + 1.0;
+  const double nBins = double(nAll - dropped);
   const double frac = ref / refAll;  // share of the chirp's power in there
   pow /= L2;
   double sig = std::min(amp * amp * frac, pow);

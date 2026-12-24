@@ -241,7 +241,7 @@ variable that changes MAC behaviour is worse than a documented one.
 | `SKW_RXBAND_MARGIN_HZ` | `50` | RX band-edge margin |
 | `SKW_TXBAND_MARGIN_HZ` | `40` | TX band-edge margin |
 | `SKW_TX_IMPAIR` | (unset) | Injects transmit impairments for testing |
-| `SKW_AMC_PROMOTE_MARGIN` / `SKW_AMC_DEMOTE_MARGIN` | `-1.5` / `-3.5` | AMC margins relative to the active floor table (measurement A/B) |
+| `SKW_AMC_PROMOTE_MARGIN` / `SKW_AMC_DEMOTE_MARGIN` | `-1.5` / `-3.5` (`-3` / `-5` up to M7) | AMC margins relative to the active floor table; setting one applies it to every mode (measurement A/B) |
 | `SKW_AMC_PROMOTE_MARGIN_HIGH` | `0.5` | promote margin into M11-M13 (measurement A/B; LINK_ADAPTATION.md) |
 | `SKW_CSS_SYNC_FACTOR` | `3.0` | CSS sync acceptance, correlation peak over profile median (was 3.5; A/B) |
 | `SKW_CSS_BRANCH_MIN_CHIPS` | `2` | branch check applies where a 6.25 Hz branch moves the SF8 sync peak by more than this many chips |

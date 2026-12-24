@@ -73,8 +73,8 @@ Per-family mode floors come from the WAVEFORM tables. AMC applies margins:
 
 | Rule | Threshold |
 |---|---|
-| promote to mode `k` | effective SNR ≥ floor(k) **− 1.5 dB** for ≥ 2 consecutive evaluations, retry ratio ≤ 0.15, dwell ≥ 6 s, not in the penalty box |
-| demote from mode `k` | effective SNR < floor(k) − 3.5 dB, **or** retry ratio > 0.35, **or** 3 consecutive decode failures |
+| promote to mode `k` | effective SNR ≥ floor(k) **− 1.5 dB** (M0–M7: **− 3 dB**; M11 up: **+ 0.5 dB**) for ≥ 2 consecutive evaluations, retry ratio ≤ 0.15, dwell ≥ 6 s, not in the penalty box |
+| demote from mode `k` | effective SNR < floor(k) − 3.5 dB (M0–M7: − 5 dB), **or** retry ratio > 0.35, **or** 3 consecutive decode failures |
 | fast demote | 2-step drop when retry ratio > 0.5 in the window, min dwell waived |
 | promotion step | single step only (`k → k+1`); no promotion skipping |
 
@@ -96,6 +96,11 @@ it cancels against robust-tier frame growth, since leaving the tier
 sooner denies the frames the clean deliveries they grow on. Frame growth
 wins the pair, so promotions keep waiting for `MODE_ACK`; see the 2×2 in
 ROADMAP.
+
+**The robust and CSS tiers use −3 / −5 dB** (2026-12-24). Their estimates had
+read 2–6 dB high, which hid that −1.5 / −3.5 holds them a rung too low: with
+honest readings the simulated ladder moved 9–12% less on WIDE CCIR Poor at
+0 dB and Moderate at −3 dB, and the wider margins gave it back.
 
 The margins are **negative on purpose**: the floors are one-shot 10–15%
 FER points, and with chase/IR HARQ plus selective-repeat ARQ a rung is
@@ -328,7 +333,7 @@ EMA crossed the Severe line, and together with Good's genuine SNR
 variance from deep slow fades it filed Good channels as **Severe**. The
 AMC then steered by the CCIR Poor table: on the M3 ramp it demoted
 M11 → M9 → M8 → M7 at 18 dB with no retries (v1.2.2; the EMA is still
-used for the Static gate).
+shown for reference; both gates use the median).
 `Moderate` is the pilot excess alone (its noise share is already
 removed, so it is not an SNR proxy) once the EMA has been seeded from
 decoded payload frames — checked before `Static`, because a Moderate

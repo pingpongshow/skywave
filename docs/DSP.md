@@ -203,7 +203,8 @@ Two bounds keep the ladder from consuming the receiver:
   yields soft LLRs rather than confidently wrong ones
 - outputs per-carrier SNR (from per-carrier pilot residuals) to: the
   selectivity index (AMC) and the carrier-mask detector
-- **delay-spread estimate**: the span of the tracker's taps above 10% of
+- **delay-spread estimate**: the span of the tracker's taps above five
+  times the median tap power (their noise) and 10% of
   the strongest one drives `CPMODE AUTO`. An echo beyond the tap grid is
   taken from the ZC block's impulse response instead (measured to 13 ms),
   so a long echo is never reported as a short one. CP steps up when the spread exceeds

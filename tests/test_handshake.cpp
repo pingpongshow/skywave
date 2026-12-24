@@ -32,7 +32,7 @@ TEST_CASE(initial_mode_seeding) {
   // At the M4 fading floor + margin: M4 (or a same-floor neighbor - the
   // measured WIDE table has M4 and M5 at equal floors, and picking the
   // faster of two equally-robust modes is correct).
-  const double margin = AmcConfig{}.promoteMarginDb;  // one operating point
+  const double margin = AmcConfig{}.promoteMarginRobustDb;  // one operating point
   double m4 = fadingFloorDb(Family::Wide, 4);
   int atFloor = initialModeFromQuality(Family::Wide, m4 + margin, 0, 13);
   CHECK(atFloor >= 4 && atFloor <= 5);

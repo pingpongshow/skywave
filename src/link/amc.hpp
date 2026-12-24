@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -51,6 +52,25 @@ struct AmcConfig {
   double promoteMarginHighDb = 0.5;
   uint8_t promoteHighFrom = 11;
   double demoteMarginDb = -3.5;
+  // The robust and CSS tiers (k <= kLastRobustMode) work further below
+  // their one-shot floors: long interleaving and combining carry them. The
+  // -1.5 / -3.5 pair only seemed right for them while their SNR read 2-6 dB
+  // high; with honest readings it held the ladder a rung low (WIDE CCIR
+  // Poor 0 dB: 11.9 B/s against 13.7 here, Moderate -3 dB: 9.2 / 10.9).
+  static constexpr uint8_t kLastRobustMode = 7;
+  double promoteMarginRobustDb = -3.0;
+  double demoteMarginRobustDb = -5.0;
+  // The margin for promoting into, or starting at, rung k.
+  double promoteMarginFor(int k) const {
+    if (k <= kLastRobustMode) return promoteMarginRobustDb;
+    if (k >= promoteHighFrom && !std::isnan(promoteMarginHighDb)) {
+      return promoteMarginHighDb;
+    }
+    return promoteMarginDb;
+  }
+  double demoteMarginFor(int k) const {
+    return k <= kLastRobustMode ? demoteMarginRobustDb : demoteMarginDb;
+  }
   double snrEmaAlpha = 0.25;
   double remoteFreshSec = 60.0;
   double staleRemotePenaltyDb = 1.5;
@@ -185,7 +205,6 @@ class Amc {
     return std::min<uint8_t>(cfg_.maxMode, uint8_t(kNumModes - 1));
   }
   uint8_t demoteTarget(int steps) const;  // skips kFadingNA rungs
-  double promoteMarginFor(uint8_t k) const;
   void noteFailure(double now, double effSnr);
   double cadence() const { return mode_ <= 3 ? 8.0 : 1.0; }
 

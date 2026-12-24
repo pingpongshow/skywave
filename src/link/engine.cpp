@@ -1644,13 +1644,13 @@ void LinkEngine::drainFsmActions(double now) {
         ac.minMode = (sessionCaps_ & kCapCssTier) ? 0 : uint8_t(kFirstMode);
         // Measurement overrides (diagnostic A/B, CONFIGURATION.md).
         if (const char* e = getenv("SKW_AMC_PROMOTE_MARGIN")) {
-          ac.promoteMarginDb = atof(e);
+          ac.promoteMarginDb = ac.promoteMarginRobustDb = atof(e);
         }
         if (const char* e = getenv("SKW_AMC_PROMOTE_MARGIN_HIGH")) {
           ac.promoteMarginHighDb = atof(e);
         }
         if (const char* e = getenv("SKW_AMC_DEMOTE_MARGIN")) {
-          ac.demoteMarginDb = atof(e);
+          ac.demoteMarginDb = ac.demoteMarginRobustDb = atof(e);
         }
         amc_.emplace(ac, uint8_t(mode_), 0.0);
         // Seed with the handshake measurement the initial mode was chosen

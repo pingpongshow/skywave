@@ -117,8 +117,8 @@ ChannelClass ChannelClassifier::classifyNow() const {
   // four signals (SNR variance, delay-spread median, FER, pilot excess).
   int severe = 0;
   if (var >= cfg_.severeSnrVarMin) ++severe;
-  const double spreadSevere = spreadN_ == 0 ? spreadEma_ : spreadMedian();
-  if (spreadSevere >= cfg_.severeSpreadMsMin) ++severe;
+  const double spreadMed = spreadN_ == 0 ? spreadEma_ : spreadMedian();
+  if (spreadMed >= cfg_.severeSpreadMsMin) ++severe;
   if (fer >= cfg_.severeFerMin) ++severe;
   const double pilot = pilotMedian();  // -1 with no samples yet
   if (pilotN_ > 0 && pilot >= cfg_.severePilotStabMin[size_t(family_)]) {
@@ -135,8 +135,10 @@ ChannelClass ChannelClassifier::classifyNow() const {
     return ChannelClass::Moderate;
   }
 
-  // STATIC requires everything to be quiet at once.
-  if (var <= cfg_.staticSnrVarMax && spreadEma_ <= cfg_.staticSpreadMsMax &&
+  // STATIC requires everything to be quiet at once. (The spread by its
+  // median: near the floor one noisy reading in five kept the average up,
+  // and a steady channel was held to the fading floors.)
+  if (var <= cfg_.staticSnrVarMax && spreadMed <= cfg_.staticSpreadMsMax &&
       (pilotN_ == 0 || pilot <= cfg_.staticPilotStabMax) &&
       fer <= cfg_.staticFerMax) {
     return ChannelClass::Static;

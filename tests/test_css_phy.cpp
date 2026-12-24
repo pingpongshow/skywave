@@ -130,6 +130,25 @@ TEST_CASE(css_frame_cfo_clock_tolerance) {
   }
 }
 
+// The 12-rep preamble of the narrow families holds U-U and D-D pairs. From
+// about 6 Hz (NARROW) or 10 Hz (MID) of offset the detector reported one of
+// them as a fast preamble ahead of the real one, and every frame was lost.
+TEST_CASE(css_long_preamble_with_offset) {
+  int ok = 0, total = 0;
+  for (Family fam : {Family::Narrow, Family::Mid}) {
+    for (double above : {1.5, 12.0}) {
+      for (double cfo : {-40.0, -12.0, 7.0, 12.0, 25.0, 45.0}) {
+        auto cp = awgn(floorDb(fam, 2) + above, uint64_t(300.0 + cfo));
+        cp.cfoHz = cfo;
+        ++total;
+        if (cssFrameTrial(fam, 2, cp, 20, 9).payloadOk) ++ok;
+      }
+    }
+  }
+  std::printf("css preamble with offset: %d/%d frames\n", ok, total);
+  CHECK(ok >= total - 1);
+}
+
 // 8.8 (ROADMAP): LO drift through a long deep-tier frame. The receiver
 // removes the preamble's CFO once; the residual r*t moves the SF8 pilots
 // 2^(8-SF) times further than the payload needs, and before the drift
@@ -323,6 +342,41 @@ TEST_CASE(css_snr_estimate_matches_set_point) {
       CHECK_NEAR(est[1], snr, 1.5);
       if (snr >= 0.0) CHECK_NEAR(est[2], snr, 3.5);
     }
+  }
+}
+
+// A steady carrier repeats from symbol to symbol like the signal does; it
+// was counted as signal and read up to 11 dB high.
+TEST_CASE(css_snr_estimate_ignores_a_carrier) {
+  auto payload = noiseBytes(20, 5);
+  TxFrameParams tp;
+  tp.family = Family::Wide;
+  tp.sig = ChirpSig::Css;
+  tp.mode = 1;
+  tp.payload = payload;
+  auto frame = buildFrameBaseband(tp);
+  std::vector<cfloat> x(3000, cfloat(0, 0));
+  x.insert(x.end(), frame.begin(), frame.end());
+  x.insert(x.end(), 3000, cfloat(0, 0));
+  for (double tone : {300.0, 417.0}) {
+    double est = 0.0;
+    int n = 0;
+    for (uint64_t t = 0; t < 4; ++t) {
+      auto y = Chansim::run(awgn(-5.0, 80 + t), x);
+      for (size_t i = 0; i < y.size(); ++i) {  // 10 dB over the signal
+        const double ph = 2.0 * M_PI * tone * double(i) / kFsBaseband;
+        y[i] += cfloat(float(3.162 * std::cos(ph)), float(3.162 * std::sin(ph)));
+      }
+      if (auto r = receiveFrame(Family::Wide, y)) {
+        est += r->snrDb;
+        ++n;
+      }
+    }
+    CHECK(n >= 3);
+    est /= std::max(n, 1);
+    std::printf("css est with +10 dB carrier at %.0f Hz: %.1f (set -5)\n",
+                tone, est);
+    CHECK_NEAR(est, -5.0, 2.0);
   }
 }
 

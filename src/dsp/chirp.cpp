@@ -463,8 +463,58 @@ void ChirpDetector::finalizeFast(std::vector<ChirpDetection>& out) {
       }
       if (contained) continue;
     }
+    if (insideLongPattern(g0, fastUp, ps.score)) continue;
     emitDetection(g0, ChirpSig::Fast, inv, ps, out);
   }
+}
+
+// Is the same-slope pair at g0 one of those inside a long preamble? The
+// checks above know only the 4-rep neighbourhoods, and most pairs of the
+// long pattern have others. On the narrow families the slopes separate by
+// several grid steps per Hz, so beyond ~6 Hz of offset nothing caught them:
+// a false Fast detection came out ahead of the real one, and the whole CSS
+// frame was lost. Each position the pair can have is tested against every
+// slot of the pattern already heard, at one common slope shift; three
+// quarters of them must be there.
+bool ChirpDetector::insideLongPattern(int64_t g0, bool pairUp,
+                                      float pairScore) const {
+  if (longReps_ == 0) return false;
+  constexpr int kAhead = 3;  // reps after g0 that finalizeFast waits for
+  const auto& pat = pat_[size_t(ChirpSig::Css)];
+  const float floor =
+      std::max(float(4.5 * emaNoiseNcc_), pairScore / 12.0f);
+  const int dmax = crossTolGrid_ + 4;
+  // Slots relative to the pair: -(n-2) .. +3.
+  const int n = int(pat.size());
+  const int lo = -(n - 2);
+  auto lit = [&](int64_t c, bool up) {
+    for (int e = -4; e <= 4; ++e) {
+      if (nccAt(c + e, up) >= floor) return true;
+    }
+    return false;
+  };
+  std::vector<char> same(size_t(kAhead - lo + 1));
+  for (int k = lo; k <= kAhead; ++k) {
+    same[size_t(k - lo)] = lit(g0 + int64_t(k) * repGrid(), pairUp);
+  }
+  std::vector<char> opp(same.size());
+  for (int d = -dmax; d <= dmax; d += 4) {
+    for (int k = lo; k <= kAhead; ++k) {
+      opp[size_t(k - lo)] = lit(g0 + int64_t(k) * repGrid() + d, !pairUp);
+    }
+    for (int p = 1; p + 1 < n; ++p) {
+      if (pat[size_t(p)] != pat[size_t(p + 1)]) continue;
+      // (Covers the inverted pattern too: slopes are taken relative.)
+      int slots = 0, hits = 0;
+      for (int i = 0; i < n && i - p <= kAhead; ++i) {
+        if (i == p || i == p + 1) continue;
+        ++slots;
+        hits += (pat[size_t(i)] == pat[size_t(p)] ? same : opp)[size_t(i - p - lo)];
+      }
+      if (4 * hits >= 3 * slots) return true;
+    }
+  }
+  return false;
 }
 
 // 4-rep timeline: full pattern horizon; suppression spans +-2 reps so

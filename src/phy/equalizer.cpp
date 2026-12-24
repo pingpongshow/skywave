@@ -128,9 +128,18 @@ double ChannelTracker::delaySpreadMs() const {
   double peak = 0;
   for (const auto& v : g_) peak = std::max(peak, std::norm(v));
   if (peak <= 0) return 0.0;
+  // Most taps are empty: their median power is the taps' noise. An echo has
+  // to stand clear of that as well - near the floor a noisy tap passes 10%
+  // of the peak, and a plain channel read as 4 ms of spread.
+  std::vector<double> pw(g_.size());
+  for (size_t t = 0; t < g_.size(); ++t) pw[t] = std::norm(g_[t]);
+  std::nth_element(pw.begin(), pw.begin() + long(pw.size() / 2), pw.end());
+  // (5x: real 2-4 ms echoes 3-6 dB down still read right near the floor,
+  // which 8x and 12x lost.)
+  const double floor = std::max(0.1 * peak, 5.0 * pw[pw.size() / 2]);
   int first = -1, last = -1;
   for (int t = 0; t < T; ++t) {
-    if (std::norm(g_[size_t(t)]) >= 0.1 * peak) {
+    if (std::norm(g_[size_t(t)]) >= floor) {
       if (first < 0) first = t;
       last = t;
     }

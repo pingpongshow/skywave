@@ -138,7 +138,7 @@ class ChannelClassifier {
   int pilotHead_ = 0;  // next slot
   double pilotMedian() const;
   // Delay-spread MEDIAN over the last kSpreadWindow decoded frames, for
-  // the Severe gate. The EMA (kept for the Static gate) is pulled over
+  // the Severe and Static gates. The EMA is pulled over
   // the 1.6 ms Severe threshold by estimator outliers: on CCIR Good
   // (0.5 ms, 2 paths) 26% of decoded frames read >= 1.6 ms, most ~5 ms,
   // while the median read 0.62 ms (2026-10-12, M3 ramp seed 4200). With
