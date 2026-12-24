@@ -1,0 +1,14 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+ULTRA   M4     -11.0   -12.0 |     0     0   198     2  100.0% |      72 | est  -13.4 evm  -99.0 pilot -1.000 |    60B air   7.5 ovh  56% good    0.0
+ULTRA   M4     -11.0   -11.5 |     0     0   179    16   97.5% |      72 | est  -12.9 evm  -12.3 pilot  0.000 |    60B air   7.5 ovh  56% good    0.2
+ULTRA   M4     -11.0   -11.0 |     0     0   105    29   67.0% |      72 | est  -12.2 evm  -11.7 pilot  0.064 |    60B air   7.5 ovh  56% good    2.7
+ULTRA   M4     -11.0   -10.5 |     0     0    26    10   18.0% |      72 | est  -11.6 evm  -11.0 pilot  0.027 |    60B air   7.5 ovh  56% good    6.6
+ULTRA   M4     -11.0   -10.0 |     0     0     4     1    2.5% |      72 | est  -11.0 evm  -10.4 pilot  0.031 |    60B air   7.5 ovh  56% good    7.8
+ULTRA   M4     -11.0    -9.5 |     0     0     1     0    0.5% |      72 | est  -10.4 evm   -9.9 pilot  0.020 |    60B air   7.5 ovh  56% good    8.0
+ULTRA   M4     -11.0    -9.0 |     0     0     2     0    1.0% |      72 | est   -9.8 evm   -9.2 pilot  0.026 |    60B air   7.5 ovh  56% good    8.0
+ULTRA   M4     -11.0    -8.0 |     0     0     0     0    0.0% |      72 | est   -8.5 evm   -8.0 pilot  0.015 |    60B air   7.5 ovh  56% good    8.0
+FAIL: ULTRA M4 @ -12.0 dB FER=100.0%
+FAIL: ULTRA M4 @ -11.5 dB FER=97.5%
+FAIL: ULTRA M4 @ -11.0 dB FER=67.0%
+FAIL: ULTRA M4 @ -10.5 dB FER=18.0%
+== 4 conformance failures ==

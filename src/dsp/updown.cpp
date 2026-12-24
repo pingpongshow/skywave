@@ -5,6 +5,7 @@
 
 #include "core/constants.hpp"
 #include "core/env.hpp"
+#include "dsp/sanitize.hpp"
 
 namespace skw {
 namespace {
@@ -83,7 +84,10 @@ void Downconverter::process(std::span<const float> in48k,
                             std::vector<cfloat>& out12k) {
   mixed_.clear();
   mixed_.reserve(in48k.size());
-  for (float s : in48k) mixed_.push_back(s * nco_.next());
+  for (float s : in48k) {
+    // A NaN or infinity would smear over the whole filter span.
+    mixed_.push_back((saneSample(s) ? s : 0.0f) * nco_.next());
+  }
   mid_.clear();
   stage1_.process(mixed_, mid_);
   stage2_.process(mid_, out12k);

@@ -1,14 +1,19 @@
 // bertool: FER/throughput conformance sweeps (BUILD_PLAN 1.13, TESTING.md).
 //
-// TX -> Watterson chansim -> receiveFrame, per (family, mode, SNR), CCIR
-// Moderate by default. FER counts acquisition, header, and payload
-// failures alike - the documented floors are end-to-end.
+// TX -> Watterson chansim -> 48 kHz converters with real audio noise ->
+// receiveFrame, per (family, mode, SNR), CCIR Moderate by default. FER
+// counts acquisition, header, and payload failures alike - the documented
+// floors are end-to-end, and through the same converters as the modem's.
 //
 // Usage:
 //   bertool [--trials N] [--offsets "0,3,10"] [--families wide,narrow]
 //           [--modes 4,8,13] [--preset good|moderate|poor|awgn]
 //           [--csv path] [--seed S] [--css-frames] [--cfo HZ]
-//           [--drift HZ_PER_S] [--base awgn]
+//           [--drift HZ_PER_S] [--base awgn] [--baseband]
+//
+// --baseband skips the converters: noise is added across the whole 12 kHz
+// complex baseband. For A/B only - no real receiver sees such a signal,
+// and floors measured this way hid a 1 dB loss at M4-M6.
 //
 // --css-frames sweeps the CSS deep tier (M0-M3) through the full PHY
 // frame path instead of the OFDM ladder. (The payload-only --css sweep of
@@ -20,6 +25,7 @@
 // reports the receiver's mean and worst |CFO error| over decoded headers
 // (GAP_CLOSURE_PLAN.md 8.0).
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -33,6 +39,7 @@
 #include "phy/framer.hpp"
 #include "phy/receiver.hpp"
 #include "sim/chansim.hpp"
+#include "sim/radiochain.hpp"
 
 using namespace skw;
 
@@ -68,6 +75,7 @@ struct Args {
   std::string table = "designated";
   double cfo = 0.0;    // static channel CFO, Hz
   double drift = 0.0;  // linear CFO drift, Hz/s
+  bool baseband = false;  // skip the 48 kHz converters
 };
 
 std::vector<std::string> split(const std::string& s, char d) {
@@ -136,12 +144,23 @@ int main(int argc, char** argv) {
     } else if (!strcmp(argv[i], "--families")) {
       a.families.clear();
       for (auto& t : split(need("--families"), ',')) {
-        if (auto f = familyFromString(t)) a.families.push_back(*f);
+        auto f = familyFromString(t);
+        if (!f) {
+          fprintf(stderr, "bad family %s\n", t.c_str());
+          return 2;
+        }
+        a.families.push_back(*f);
       }
     } else if (!strcmp(argv[i], "--modes")) {
       a.modes.clear();
       for (auto& t : split(need("--modes"), ',')) {
-        a.modes.push_back(atoi(t.c_str()));
+        const int m = atoi(t.c_str());
+        if (t.empty() || !isdigit(static_cast<unsigned char>(t[0])) ||
+            m >= kNumModes) {
+          fprintf(stderr, "bad mode %s\n", t.c_str());
+          return 2;
+        }
+        a.modes.push_back(m);
       }
     } else if (!strcmp(argv[i], "--preset")) a.preset = need("--preset");
     else if (!strcmp(argv[i], "--csv")) a.csv = need("--csv");
@@ -150,6 +169,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--base")) a.baseAwgn = need("--base") == "awgn";
     else if (!strcmp(argv[i], "--table")) a.table = need("--table");
     else if (!strcmp(argv[i], "--drift")) a.drift = atof(need("--drift").c_str());
+    else if (!strcmp(argv[i], "--baseband")) a.baseband = true;
     else if (!strcmp(argv[i], "--css-frames")) a.cssFrames = true;
     else if (!strcmp(argv[i], "--css-hdr")) a.cssHdrCopies = atoi(need("--css-hdr").c_str());
     else if (!strcmp(argv[i], "--payload")) a.payloadLen = atoi(need("--payload").c_str());
@@ -164,6 +184,10 @@ int main(int argc, char** argv) {
     }
   }
 
+  if (a.trials < 1) {
+    fprintf(stderr, "--trials must be at least 1\n");
+    return 2;
+  }
   setActiveBand(a.band);
   if (a.band == Band::VhfFm) {
     // One family, no CSS tier; the flat channel is its own preset.
@@ -172,6 +196,10 @@ int main(int argc, char** argv) {
   }
 
   FILE* csv = a.csv.empty() ? nullptr : fopen(a.csv.c_str(), "w");
+  if (!a.csv.empty() && !csv) {
+    fprintf(stderr, "cannot write %s\n", a.csv.c_str());
+    return 2;
+  }
 
   // The OFDM mode list default does not apply to the CSS tier.
   const std::vector<int> ofdmDefault = {4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
@@ -271,7 +299,7 @@ int main(int argc, char** argv) {
           cp.seed = a.seed + uint64_t(t) * 7919 +
                     uint64_t(mode) * 131 + uint64_t(fam) * 100003 +
                     uint64_t(std::llround(off * 2.0 + 64.0)) * 15485863ull;
-          auto y = Chansim::run(cp, x);
+          auto y = a.baseband ? Chansim::run(cp, x) : audioPath(cp, x);
           RxStage st = RxStage::NoDetect;
           auto res = receiveFrame(fam, y, &st);
           if (res) {
@@ -368,6 +396,12 @@ int main(int argc, char** argv) {
              r.snrDb, 100 * r.fer());
       ++fail;
     }
+  }
+  // A sweep that measured nothing proves nothing (every selected mode was
+  // reserved or NA on this channel, or a CSS mode without --css-frames).
+  if (all.empty()) {
+    printf("== NOTHING RAN: no selected mode has a floor here ==\n");
+    return 2;
   }
   printf(fail ? "== %d conformance failures ==\n" : "== all points pass ==\n",
          fail);

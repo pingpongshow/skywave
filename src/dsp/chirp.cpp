@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "dsp/sanitize.hpp"
 #include "dsp/window.hpp"
 
 namespace skw {
@@ -189,6 +190,11 @@ float ChirpDetector::nccAt(int64_t g, bool up) const {
 
 void ChirpDetector::process(std::span<const cfloat> in,
                             std::vector<ChirpDetection>& out) {
+  // The filter history, the noise-floor EMA and the score rings all carry
+  // state: one infinity reached the EMA as NaN and no later preamble was
+  // ever detected.
+  std::vector<cfloat> finite;
+  if (sanitizeSamples(in, finite)) in = finite;
   filtered_.clear();
   bandFilter_.process(in, filtered_);
   buf_.insert(buf_.end(), filtered_.begin(), filtered_.end());

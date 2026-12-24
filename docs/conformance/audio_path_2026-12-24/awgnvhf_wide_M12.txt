@@ -1,0 +1,10 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+VHF     M12     20.5    19.5 |     0     0     0     0    0.0% |   15070 | est   19.4 evm   15.1 pilot  0.001 |   300B air   0.4 ovh  62% good  796.8
+VHF     M12     20.5    20.0 |     0     0     0     0    0.0% |   15070 | est   20.3 evm   15.5 pilot  0.001 |   300B air   0.4 ovh  62% good  796.8
+VHF     M12     20.5    20.5 |     0     0     0     0    0.0% |   15070 | est   21.0 evm   16.0 pilot  0.001 |   300B air   0.4 ovh  62% good  796.8
+VHF     M12     20.5    21.0 |     0     0     0     0    0.0% |   15070 | est   21.6 evm   16.4 pilot  0.001 |   300B air   0.4 ovh  62% good  796.8
+VHF     M12     20.5    21.5 |     0     0     0     0    0.0% |   15070 | est   22.5 evm   16.9 pilot  0.000 |   300B air   0.4 ovh  62% good  796.8
+VHF     M12     20.5    22.0 |     0     0     0     0    0.0% |   15070 | est   23.1 evm   17.4 pilot  0.000 |   300B air   0.4 ovh  62% good  796.8
+VHF     M12     20.5    22.5 |     0     0     0     0    0.0% |   15070 | est   24.2 evm   17.9 pilot  0.000 |   300B air   0.4 ovh  62% good  796.8
+VHF     M12     20.5    23.5 |     0     0     0     0    0.0% |   15070 | est   25.9 evm   18.8 pilot  0.000 |   300B air   0.4 ovh  62% good  796.8
+== all points pass ==

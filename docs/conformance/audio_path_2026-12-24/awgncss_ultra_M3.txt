@@ -1,0 +1,11 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+# ULTRA M3: 60 B frame, 11.7 s on air, header copies 2
+ULTRA   M3      -7.5    -8.0 |     0     0     0    14   14.0% |      41 | est   -7.8 evm  -99.0 pilot -1.000 |    60B air  11.7 ovh  23% good    4.4
+ULTRA   M3      -7.5    -7.5 |     0     0     0     1    1.0% |      41 | est   -7.1 evm  -99.0 pilot -1.000 |    60B air  11.7 ovh  23% good    5.1
+ULTRA   M3      -7.5    -7.0 |     0     0     0     0    0.0% |      41 | est   -6.6 evm  -99.0 pilot -1.000 |    60B air  11.7 ovh  23% good    5.1
+ULTRA   M3      -7.5    -6.5 |     0     0     0     0    0.0% |      41 | est   -6.1 evm  -99.0 pilot -1.000 |    60B air  11.7 ovh  23% good    5.1
+ULTRA   M3      -7.5    -6.0 |     0     0     0     0    0.0% |      41 | est   -5.6 evm  -99.0 pilot -1.000 |    60B air  11.7 ovh  23% good    5.1
+ULTRA   M3      -7.5    -5.5 |     0     0     0     0    0.0% |      41 | est   -5.1 evm  -99.0 pilot -1.000 |    60B air  11.7 ovh  23% good    5.1
+ULTRA   M3      -7.5    -4.5 |     0     0     0     0    0.0% |      41 | est   -4.2 evm  -99.0 pilot -1.000 |    60B air  11.7 ovh  23% good    5.1
+FAIL: ULTRA M3 @ -8.0 dB FER=14.0%
+== 1 conformance failures ==

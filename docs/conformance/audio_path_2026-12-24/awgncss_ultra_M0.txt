@@ -1,0 +1,10 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+# ULTRA M0: 60 B frame, 24.2 s on air, header copies 2
+ULTRA   M0     -14.0   -14.5 |     0     5     2     4   11.0% |      20 | est  -14.1 evm  -99.0 pilot -1.000 |    60B air  24.2 ovh  77% good    2.2
+ULTRA   M0     -14.0   -14.0 |     0     8     1     0    9.0% |      20 | est  -13.8 evm  -99.0 pilot -1.000 |    60B air  24.2 ovh  77% good    2.3
+ULTRA   M0     -14.0   -13.5 |     0     2     0     0    2.0% |      20 | est  -13.3 evm  -99.0 pilot -1.000 |    60B air  24.2 ovh  77% good    2.4
+ULTRA   M0     -14.0   -13.0 |     0     1     0     0    1.0% |      20 | est  -12.8 evm  -99.0 pilot -1.000 |    60B air  24.2 ovh  77% good    2.5
+ULTRA   M0     -14.0   -12.5 |     0     2     0     0    2.0% |      20 | est  -12.4 evm  -99.0 pilot -1.000 |    60B air  24.2 ovh  77% good    2.4
+ULTRA   M0     -14.0   -12.0 |     0     1     0     0    1.0% |      20 | est  -11.9 evm  -99.0 pilot -1.000 |    60B air  24.2 ovh  77% good    2.5
+ULTRA   M0     -14.0   -11.0 |     0     0     0     0    0.0% |      20 | est  -11.0 evm  -99.0 pilot -1.000 |    60B air  24.2 ovh  77% good    2.5
+== all points pass ==

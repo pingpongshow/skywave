@@ -1,5 +1,7 @@
 #include <cmath>
+#include <algorithm>
 #include <complex>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -156,6 +158,25 @@ TEST_CASE(down_up_roundtrip_snr) {
     down.process(mid, out);
     double snr = toneSnrDb(out, off, kFsBaseband, 4000);
     CHECK(snr > 60.0);
+  }
+}
+
+TEST_CASE(downconverter_ignores_nonfinite_samples) {
+  for (float bad : {std::numeric_limits<float>::infinity(),
+                    std::numeric_limits<float>::quiet_NaN(), 1e30f}) {
+    Downconverter dc;
+    std::vector<float> in(4800, 0.1f);
+    in[2000] = bad;
+    std::vector<cfloat> out;
+    dc.process(in, out);
+    float peak = 0.0f;
+    int nonFinite = 0;
+    for (const auto& v : out) {
+      if (!std::isfinite(v.real()) || !std::isfinite(v.imag())) ++nonFinite;
+      else peak = std::max(peak, std::abs(v));
+    }
+    CHECK_EQ(nonFinite, 0);
+    CHECK(peak < 0.2f);
   }
 }
 

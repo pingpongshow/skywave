@@ -6,8 +6,8 @@
 //
 //   TX rig : PTT switching clip, drive-level error, ALC soft compression,
 //            TX audio bandpass (crystal-filter proxy)
-//   path   : Watterson fading / AWGN / carrier-point CFO (chansim at
-//            complex baseband via the real converters)
+//   path   : Watterson fading / carrier-point CFO (chansim at complex
+//            baseband via the real converters), then real white noise
 //   RX rig : RX audio bandpass, mains hum + harmonic, DC offset,
 //            impulse noise (static crashes), soundcard clock offset
 #pragma once
@@ -48,5 +48,18 @@ struct RadioChainParams {
 // real audio the receiving modem's soundcard would capture.
 std::vector<float> radioChain(const RadioChainParams& p,
                               std::span<const float> tx48k);
+
+// Real white noise on 48 kHz audio whose signal is an upconverted complex
+// baseband of mean power refSignalPower, at the 3 kHz-referenced SNR.
+void addAudioNoise(std::vector<float>& audio, double snr3kDb,
+                   double refSignalPower, uint64_t seed);
+
+// Chansim through the modem's real converters: fading / CFO / clock at
+// baseband, Upconverter, real noise at 48 kHz, Downconverter. Signal gain
+// is unity, so the result compares directly with Chansim::run - but the
+// receiver sees what a sound card gives it (noise only inside the
+// converters' passband, not across the whole 12 kHz).
+std::vector<cfloat> audioPath(const ChansimParams& p,
+                              std::span<const cfloat> tx12k);
 
 }  // namespace skw

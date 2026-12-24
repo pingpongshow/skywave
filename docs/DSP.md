@@ -41,11 +41,15 @@ audio in (48k real)
 ### Input Level (no AGC, no DC block)
 
 The RX chain has no AGC and no DC blocker, deliberately: every stage
-after the converters is level-independent. The chirp detector scores
+after the converters is level-independent. Samples that are not audio
+(NaN, infinity, absurdly large) are zeroed at the downconverter, the chirp
+detector and the frame receiver: one of them would otherwise stay in the
+detector's noise tracker for good. The chirp detector scores
 NORMALIZED correlation against a tracked noise floor, the ZC stage and
 the channel tracker estimate the complex channel gain (amplitude
-included) and the noise from the signal itself, and LLRs scale with
-their ratio - so the input level does not matter within the converters'
+included) and the noise from the signal itself - the tracker runs on bins
+scaled to a unit-power channel, because its numerical floors are absolute
+numbers - and LLRs scale with their ratio - so the input level does not matter within the converters'
 range, and a gain loop could only add pumping inside a frame. A DC
 offset lands at −centerHz in baseband (−1500 Hz on HF), outside every
 family's carriers: the OFDM and CSS stages read only in-band bins, and
@@ -103,8 +107,12 @@ States: `SEARCH → COARSE → FINE → TRACK → (FLYWHEEL) → SEARCH`
   multipath margin (HF 16 samples, VHF 2): a fading early path that is
   weak at ZC time re-emerges inside the window (R4)
 - `TRACK`: a per-tap Gauss–Markov Kalman filter on a delay grid starting
-  5 taps (HF) ahead of the window, process noise scaled to the frame-mean
-  channel power (R5); the frame is buffered, so a fixed-interval RTS
+  5 taps (HF) ahead of the window and reaching 4.7 ms behind it - 6.7 ms
+  when the ZC block shows an echo that late - with process noise scaled to
+  the frame-mean channel power (R5). That power comes from correlating
+  each header pilot with the next symbol's neighbouring pilot (same
+  channel, independent noise), not from subtracting an out-of-band noise
+  floor: behind the downconverter the out-of-band bins are empty; the frame is buffered, so a fixed-interval RTS
   smoother runs over each walk and every symbol is equalized with
   past AND future pilots (R6). A first-order FLL on the symbol-to-symbol
   channel rotation (gain 0.2 fast, 0.1 robust) re-derotates
@@ -195,9 +203,10 @@ Two bounds keep the ladder from consuming the receiver:
   yields soft LLRs rather than confidently wrong ones
 - outputs per-carrier SNR (from per-carrier pilot residuals) to: the
   selectivity index (AMC) and the carrier-mask detector
-- **delay-spread estimate**: the IFFT of the channel frequency response
-  yields the power-delay profile; its 90%-energy span is the delay-spread
-  estimate that drives `CPMODE AUTO` — CP steps up when the spread exceeds
+- **delay-spread estimate**: the span of the tracker's taps above 10% of
+  the strongest one drives `CPMODE AUTO`. An echo beyond the tap grid is
+  taken from the ZC block's impulse response instead (measured to 13 ms),
+  so a long echo is never reported as a short one. CP steps up when the spread exceeds
   80% of the current CP and steps down (via `MODE_CHANGE`) when it stays
   under 40% for 30 s. The link layer peak-holds the estimate (1%/frame
   decay) from **decoded** frames only — on a failed frame the tap state
@@ -357,8 +366,9 @@ queue) while the channel is busy.
 
 ## CW ID Renderer
 
-- straight-key Morse at config WPM (default 20), 700 Hz tone, −6 dB
-  relative to modem RMS budget, shaped 5 ms raised-cosine edges
+- straight-key Morse at config WPM (default 20), 800 Hz tone, −6 dB
+  relative to modem RMS budget, 5 ms raised-cosine edges on every element
+  (a quarter dit when that is shorter)
 - queued as a lowest-priority TX burst; never interrupts a frame
 
 ## Numerical Conventions

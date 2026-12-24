@@ -10,6 +10,7 @@
 #include "phy/framer.hpp"
 #include "phy/receiver.hpp"
 #include "sim/chansim.hpp"
+#include "sim/radiochain.hpp"
 #include "skytest.hpp"
 
 using namespace skw;
@@ -274,6 +275,55 @@ TEST_CASE(css_frame_fading_profile) {
   }
   std::printf("  NARROW M0 CCIR-Good @ -12 dB: payload %d/8\n", pay);
   CHECK(pay >= 3);
+}
+
+// The SNR estimate against the set point, at complex baseband and through
+// the modem's real converters. It once assumed noise across the whole
+// 12 kHz and read 6 dB high on real audio - and the AMC steers on it.
+// Two equal paths must not read as noise either.
+TEST_CASE(css_snr_estimate_matches_set_point) {
+  for (Family fam :
+       {Family::Wide, Family::Mid, Family::Narrow, Family::Ultra}) {
+    auto payload = noiseBytes(20, 5);
+    TxFrameParams tp;
+    tp.family = fam;
+    tp.sig = ChirpSig::Css;
+    tp.mode = 3;
+    tp.payload = payload;
+    auto frame = buildFrameBaseband(tp);
+    std::vector<cfloat> x(3000, cfloat(0, 0));
+    x.insert(x.end(), frame.begin(), frame.end());
+    x.insert(x.end(), 3000, cfloat(0, 0));
+    auto twoPath = x;
+    for (size_t i = 0; i < x.size(); ++i) {
+      twoPath[i] = 0.7071f * (x[i] + (i >= 12 ? x[i - 12] : cfloat(0, 0)));
+    }
+    for (double snr : {floorDb(fam, 3) + 1.0, 0.0, 10.0}) {
+      double est[3] = {0, 0, 0};
+      int n[3] = {0, 0, 0};
+      for (uint64_t t = 0; t < 6; ++t) {
+        const auto cp = awgn(snr, 60 + t);
+        const std::vector<cfloat> in[3] = {Chansim::run(cp, x),
+                                           audioPath(cp, x),
+                                           audioPath(cp, twoPath)};
+        for (int k = 0; k < 3; ++k) {
+          if (auto r = receiveFrame(fam, in[k])) {
+            est[k] += r->snrDb;
+            ++n[k];
+          }
+        }
+      }
+      for (int k = 0; k < 3; ++k) {
+        CHECK(n[k] >= 3);  // two equal static paths can lose a frame
+        est[k] /= std::max(n[k], 1);
+      }
+      std::printf("css est %s set %.1f: baseband %.1f audio %.1f 2-path %.1f\n",
+                  plan(fam).name, snr, est[0], est[1], est[2]);
+      CHECK_NEAR(est[0], snr, 1.5);
+      CHECK_NEAR(est[1], snr, 1.5);
+      if (snr >= 0.0) CHECK_NEAR(est[2], snr, 3.5);
+    }
+  }
 }
 
 SKYTEST_MAIN

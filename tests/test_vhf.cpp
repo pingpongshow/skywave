@@ -12,6 +12,7 @@
 #include "phy/receiver.hpp"
 #include "sim/chansim.hpp"
 #include "sim/fmradio.hpp"
+#include "sim/radiochain.hpp"
 #include "skytest.hpp"
 
 using namespace skw;
@@ -263,6 +264,46 @@ TEST_CASE(vhf_link_through_fm_radio_with_flutter) {
   std::printf("  fm link: %zu/%zu bytes, mode M%d, t=%.0f s\n", got.size(),
               blob.size(), p.a.sessionMode(), p.now);
   CHECK(got == blob);
+}
+
+// The SNR estimates behind the VHF downconverter: its wider passband
+// leaves some out-of-band noise, so an estimator that leans on those bins
+// is wrong by another amount than on HF. M4 and CSS both read 1.7-1.9 dB high.
+TEST_CASE(vhf_snr_estimate_on_audio_path) {
+  VhfBand band;
+  for (int mode : {3, 4}) {
+    const auto payload = noiseBlob(mode <= 3 ? 20 : 60, 8);
+    TxFrameParams p;
+    p.sig = mode <= 3 ? ChirpSig::Css : ChirpSig::Robust;
+    p.mode = mode;
+    p.payload = payload;
+    auto frame = buildFrameBaseband(p);
+    std::vector<cfloat> x(3000, cfloat(0, 0));
+    x.insert(x.end(), frame.begin(), frame.end());
+    x.insert(x.end(), 3000, cfloat(0, 0));
+    double est[2] = {0, 0};
+    int n[2] = {0, 0};
+    for (int t = 0; t < 10; ++t) {
+      ChansimParams c;
+      c.fading = false;
+      c.snr3kDb = -3.0;
+      c.seed = 300 + uint64_t(t);
+      const std::vector<cfloat> in[2] = {Chansim::run(c, x), audioPath(c, x)};
+      for (int k = 0; k < 2; ++k) {
+        if (auto r = receiveFrame(Family::Wide, in[k])) {
+          est[k] += r->snrDb;
+          ++n[k];
+        }
+      }
+    }
+    for (int k = 0; k < 2; ++k) {
+      CHECK(n[k] >= 8);
+      est[k] /= std::max(n[k], 1);
+    }
+    std::printf("  vhf M%d @ -3 dB: est baseband %.2f audio %.2f\n", mode,
+                est[0], est[1]);
+    CHECK_NEAR(est[1], est[0], 1.0);
+  }
 }
 
 SKYTEST_MAIN

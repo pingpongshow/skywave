@@ -1,0 +1,4 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+WIDE    M9       3.0     4.0 |     0     0     0     0    0.0% |    2012 | est    3.9 evm    4.6 pilot  0.005 |   300B air   1.9 ovh  42% good  161.0
+WIDE    M9       3.0     6.0 |     0     0     0     0    0.0% |    2012 | est    6.2 evm    6.5 pilot  0.004 |   300B air   1.9 ovh  42% good  161.0
+== all points pass ==

@@ -1,0 +1,4 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+NARROW  M9      -3.5    -2.5 |     0     0     0     0    0.0% |     412 | est   -2.7 evm    4.7 pilot  0.022 |   300B air   7.5 ovh  30% good   39.8
+NARROW  M9      -3.5    -0.5 |     0     0     0     0    0.0% |     412 | est   -0.4 evm    6.7 pilot  0.019 |   300B air   7.5 ovh  30% good   39.8
+== all points pass ==

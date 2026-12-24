@@ -1,0 +1,5 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+ULTRA   M6      -6.0    -5.0 |     0     0     0    24   24.0% |     356 | est   -3.6 evm   -4.0 pilot  0.049 |    60B air   4.8 ovh  86% good    9.5
+ULTRA   M6      -6.0    -3.0 |     0     0     0     0    0.0% |     356 | est   -1.7 evm   -2.1 pilot  0.041 |    60B air   4.8 ovh  86% good   12.4
+FAIL: ULTRA M6 @ -5.0 dB FER=24.0%
+== 1 conformance failures ==

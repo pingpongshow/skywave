@@ -1,0 +1,11 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+# MID M1: 60 B frame, 41.6 s on air, header copies 2
+MID     M1     -16.0   -16.5 |     0     2     2    15   19.0% |      12 | est  -16.3 evm  -99.0 pilot -1.000 |    60B air  41.6 ovh  85% good    1.2
+MID     M1     -16.0   -16.0 |     0     2     3     0    5.0% |      12 | est  -15.8 evm  -99.0 pilot -1.000 |    60B air  41.6 ovh  85% good    1.4
+MID     M1     -16.0   -15.5 |     0     0     0     0    0.0% |      12 | est  -15.3 evm  -99.0 pilot -1.000 |    60B air  41.6 ovh  85% good    1.4
+MID     M1     -16.0   -15.0 |     0     0     0     0    0.0% |      12 | est  -15.0 evm  -99.0 pilot -1.000 |    60B air  41.6 ovh  85% good    1.4
+MID     M1     -16.0   -14.5 |     0     0     0     0    0.0% |      12 | est  -14.3 evm  -99.0 pilot -1.000 |    60B air  41.6 ovh  85% good    1.4
+MID     M1     -16.0   -14.0 |     0     0     0     0    0.0% |      12 | est  -13.9 evm  -99.0 pilot -1.000 |    60B air  41.6 ovh  85% good    1.4
+MID     M1     -16.0   -13.0 |     0     0     0     0    0.0% |      12 | est  -12.7 evm  -99.0 pilot -1.000 |    60B air  41.6 ovh  85% good    1.4
+FAIL: MID M1 @ -16.5 dB FER=19.0%
+== 1 conformance failures ==

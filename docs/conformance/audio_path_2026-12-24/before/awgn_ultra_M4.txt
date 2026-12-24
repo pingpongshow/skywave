@@ -1,0 +1,5 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+ULTRA   M4     -11.0   -10.0 |     0     0    26    21   47.0% |      72 | est   -7.1 evm   -8.2 pilot  0.000 |    60B air   7.5 ovh  56% good    4.3
+ULTRA   M4     -11.0    -8.0 |     0     0     0     0    0.0% |      72 | est   -5.8 evm   -6.8 pilot  0.004 |    60B air   7.5 ovh  56% good    8.0
+FAIL: ULTRA M4 @ -10.0 dB FER=47.0%
+== 1 conformance failures ==

@@ -56,6 +56,11 @@ struct ZcSyncResult {
   // Seeds the tracker so SHORT frames (ACKs, keepalives) report honest
   // SNR instead of the tracker's crude initial guess.
   double noiseVar = 0.0;
+  // Latest significant echo in the block's impulse response: baseband
+  // samples behind the refined FFT window start, and the whole delay
+  // spread. Both are measured to well past the longest CP.
+  double echoSamples = 0.0;
+  double spreadSamples = 0.0;
   // Per-active-carrier complex channel gain, averaged over the block's
   // symbols (index 0 = family's first active carrier).
   std::vector<cfloat> channel;

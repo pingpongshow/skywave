@@ -100,8 +100,15 @@ std::vector<cfloat> renderMorseBaseband(const std::string& text, int wpm,
     if (!keys[u]) continue;
     for (size_t i = 0; i < ditN; ++i) env[u * ditN + i] = 1.0f;
   }
-  // Shape every on/off transition.
-  for (size_t i = 0; i + 1 < env.size(); ++i) {
+  // Shape every on/off transition. The first element starts from silence
+  // but has no "off" sample before it, so its rising edge is shaped here.
+  if (!env.empty() && env[0] > 0.0f) {
+    for (size_t r = 0; r < ramp; ++r) {
+      env[r] = float(0.5 - 0.5 * std::cos(M_PI * double(r + 1) /
+                                          double(ramp + 1)));
+    }
+  }
+  for (size_t i = ramp; i + 1 < env.size(); ++i) {
     if (env[i] == env[i + 1]) continue;
     const bool rising = env[i + 1] > env[i];
     for (size_t r = 0; r < ramp && i + 1 + r < env.size(); ++r) {

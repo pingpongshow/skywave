@@ -1,11 +1,13 @@
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 #include "core/constants.hpp"
 #include "phy/framer.hpp"
 #include "phy/receiver.hpp"
 #include "sim/chansim.hpp"
+#include "sim/radiochain.hpp"
 #include "skytest.hpp"
 
 using namespace skw;
@@ -259,6 +261,187 @@ TEST_CASE(rx_weak_early_path_fast) {
     }
   }
   CHECK_EQ(ok, total);
+}
+
+namespace {
+
+// Decoded frames and the mean SNR estimate through the modem's real
+// converters (sim/radiochain.hpp audioPath): noise only inside the
+// passband, as from a sound card.
+int audioTrials(Family fam, int mode, double snr3k, int trials,
+                double* estOut = nullptr) {
+  const bool robust = mode <= 7;
+  auto payload = testPayload(robust ? 60 : 300);
+  TxFrameParams p;
+  p.family = fam;
+  p.sig = robust ? ChirpSig::Robust : ChirpSig::Fast;
+  p.mode = mode;
+  p.payload = payload;
+  const auto x = withPadding(buildFrameBaseband(p), 2000, 2500);
+  int ok = 0, n = 0;
+  double est = 0.0;
+  for (int t = 0; t < trials; ++t) {
+    ChansimParams c = cleanChannel(snr3k);
+    c.seed = 4000 + uint64_t(t) * 7919;
+    auto r = receiveFrame(fam, audioPath(c, x));
+    if (!r) continue;
+    est += r->snrDb;
+    ++n;
+    if (r->payloadOk && r->payload == payload) ++ok;
+  }
+  if (estOut) *estOut = n ? est / n : -99.0;
+  return ok;
+}
+
+}  // namespace
+
+// The robust tier through the real converters. The tracker's process
+// noise was scaled with a noise floor read from out-of-band bins, which
+// the Downconverter has emptied: these points failed 24-53% of frames
+// while the same SNR at complex baseband failed 2%.
+TEST_CASE(rx_robust_tier_on_audio_path) {
+  struct P { Family fam; int mode; double snr; };
+  for (const P& p : {P{Family::Wide, 4, -10.0}, P{Family::Ultra, 4, -9.5},
+                     P{Family::Wide, 5, -7.5}, P{Family::Wide, 6, -5.0}}) {
+    const int ok = audioTrials(p.fam, p.mode, p.snr, 30);
+    std::printf("audio path %s M%d @ %.1f dB: %d/30\n", plan(p.fam).name,
+                p.mode, p.snr, ok);
+    CHECK(ok >= 26);
+  }
+}
+
+// The SNR estimate must not depend on what filtered the noise upstream.
+TEST_CASE(rx_snr_estimate_same_on_audio_path) {
+  for (int mode : {4, 6, 8}) {
+    const double snr = floorDb(Family::Wide, mode) + 2.0;
+    double audio = 0.0;
+    audioTrials(Family::Wide, mode, snr, 10, &audio);
+    TxFrameParams p;
+    p.sig = mode <= 7 ? ChirpSig::Robust : ChirpSig::Fast;
+    p.mode = mode;
+    auto payload = testPayload(mode <= 7 ? 60 : 300);
+    p.payload = payload;
+    const auto x = withPadding(buildFrameBaseband(p), 2000, 2500);
+    double direct = 0.0;
+    int n = 0;
+    for (int t = 0; t < 10; ++t) {
+      ChansimParams c = cleanChannel(snr);
+      c.seed = 4000 + uint64_t(t) * 7919;
+      if (auto r = receiveFrame(Family::Wide, Chansim::run(c, x))) {
+        direct += r->snrDb;
+        ++n;
+      }
+    }
+    direct /= std::max(n, 1);
+    std::printf("M%d @ %.1f dB: est audio %.2f, baseband %.2f\n", mode, snr,
+                audio, direct);
+    CHECK_NEAR(audio, direct, 1.0);
+  }
+}
+
+// Echoes up to the LONG CP's 6 ms. The tap grid ended 4.5 ms behind the
+// first path: later echoes were not equalized (M10 failed even with LONG
+// CP) and the delay spread read near zero, so CPMODE AUTO saw a benign
+// channel. Either path may be the stronger one.
+TEST_CASE(rx_long_echo_with_long_cp) {
+  auto payload = testPayload(300);
+  TxFrameParams p;
+  p.sig = ChirpSig::Fast;
+  p.mode = 10;
+  p.cpMode = CpMode::Long;
+  p.payload = payload;
+  for (Family fam : {Family::Wide, Family::Mid}) {
+    p.family = fam;
+    const auto x = withPadding(buildFrameBaseband(p), 2000, 2500);
+    for (float late : {0.9f, 1.2f}) {
+      for (double ms : {4.8, 5.4, 6.0}) {
+        const size_t d = size_t(std::lround(ms * 12.0));
+        auto y = x;
+        for (size_t i = 0; i < x.size(); ++i) {
+          y[i] = 0.7f * (x[i] + (i >= d ? late * x[i - d] : cfloat(0, 0)));
+        }
+        int ok = 0;
+        double spread = 0.0;
+        for (int t = 0; t < 3; ++t) {
+          ChansimParams c = cleanChannel(20.0);
+          c.seed = 70 + uint64_t(t);
+          auto r = receiveFrame(fam, Chansim::run(c, y));
+          if (!r) continue;
+          ok += r->payloadOk ? 1 : 0;
+          spread += r->delaySpreadMs / 3.0;
+        }
+        if (ok != 3 || spread < 0.8 * ms) {
+          std::printf("%s echo %.1f ms x%.1f: %d/3, spread %.2f\n",
+                      plan(fam).name, ms, double(late), ok, spread);
+        }
+        CHECK_EQ(ok, 3);
+        CHECK(spread > 0.8 * ms);
+      }
+    }
+  }
+}
+
+// Beyond any CP the payload is lost, but the report must stay long.
+TEST_CASE(rx_echo_beyond_cp_never_reads_short) {
+  auto payload = testPayload(60);
+  TxFrameParams p;
+  p.sig = ChirpSig::Robust;
+  p.mode = 6;
+  p.payload = payload;
+  const auto x = withPadding(buildFrameBaseband(p), 2000, 2500);
+  for (double ms : {7.0, 9.0, 11.0}) {
+    const size_t d = size_t(std::lround(ms * 12.0));
+    auto y = x;
+    for (size_t i = d; i < x.size(); ++i) y[i] = 0.7f * (x[i] + 0.9f * x[i - d]);
+    auto r = receiveFrame(Family::Wide, Chansim::run(cleanChannel(20.0), y));
+    CHECK(r.has_value());
+    if (r) CHECK(r->delaySpreadMs > 0.8 * ms);
+  }
+}
+
+// Input level must not matter (DSP.md "Input Level"). The tracker's
+// numerical floors are absolute: 60 dB down, M13's estimate read ~10 dB
+// low and the mode stopped climbing.
+TEST_CASE(rx_snr_estimate_level_independent) {
+  for (int mode : {4, 10, 13}) {
+    const bool robust = mode <= 7;
+    auto payload = testPayload(robust ? 60 : 300);
+    TxFrameParams p;
+    p.sig = robust ? ChirpSig::Robust : ChirpSig::Fast;
+    p.mode = mode;
+    p.payload = payload;
+    auto y = Chansim::run(cleanChannel(floorDb(Family::Wide, mode) + 6.0),
+                          withPadding(buildFrameBaseband(p), 2000, 2500));
+    auto ref = receiveFrame(Family::Wide, y);
+    CHECK(ref && ref->payloadOk);
+    for (float lv : {1e-2f, 1e-3f, 1e-4f, 30.0f}) {
+      auto z = y;
+      for (auto& v : z) v *= lv;
+      auto r = receiveFrame(Family::Wide, z);
+      CHECK(r && r->payloadOk);
+      if (ref && r) CHECK_NEAR(r->snrDb, ref->snrDb, 0.2);
+    }
+  }
+}
+
+TEST_CASE(rx_nonfinite_sample_does_not_lose_frame) {
+  auto payload = testPayload(300);
+  TxFrameParams p;
+  p.sig = ChirpSig::Fast;
+  p.mode = 8;
+  p.payload = payload;
+  const auto y = Chansim::run(cleanChannel(15.0),
+                              withPadding(buildFrameBaseband(p), 3000, 6000));
+  for (float bad : {std::numeric_limits<float>::infinity(),
+                    std::numeric_limits<float>::quiet_NaN()}) {
+    for (size_t at : {size_t(1000), size_t(5000), y.size() / 2}) {
+      auto z = y;
+      z[at] = cfloat(bad, bad);
+      auto r = receiveFrame(Family::Wide, z);
+      CHECK(r && r->payloadOk && r->payload == payload);
+      if (r) CHECK(std::isfinite(r->snrDb));
+    }
+  }
 }
 
 SKYTEST_MAIN

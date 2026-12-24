@@ -1,0 +1,10 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+VHF     M14     33.0    32.0 |     0     0     0     0    0.0% |   18837 | est   33.6 evm   25.7 pilot  0.000 |   300B air   0.3 ovh  67% good  862.5
+VHF     M14     33.0    32.5 |     0     0     0     0    0.0% |   18837 | est   34.0 evm   26.0 pilot  0.000 |   300B air   0.3 ovh  67% good  862.5
+VHF     M14     33.0    33.0 |     0     0     0     0    0.0% |   18837 | est   34.4 evm   26.5 pilot  0.000 |   300B air   0.3 ovh  67% good  862.5
+VHF     M14     33.0    33.5 |     0     0     0     0    0.0% |   18837 | est   34.7 evm   26.8 pilot  0.000 |   300B air   0.3 ovh  67% good  862.5
+VHF     M14     33.0    34.0 |     0     0     0     0    0.0% |   18837 | est   35.1 evm   27.2 pilot  0.000 |   300B air   0.3 ovh  67% good  862.5
+VHF     M14     33.0    34.5 |     0     0     0     0    0.0% |   18837 | est   35.4 evm   27.6 pilot  0.000 |   300B air   0.3 ovh  67% good  862.5
+VHF     M14     33.0    35.0 |     0     0     0     0    0.0% |   18837 | est   35.8 evm   27.9 pilot  0.000 |   300B air   0.3 ovh  67% good  862.5
+VHF     M14     33.0    36.0 |     0     0     0     0    0.0% |   18837 | est   36.6 evm   28.6 pilot  0.000 |   300B air   0.3 ovh  67% good  862.5
+== all points pass ==

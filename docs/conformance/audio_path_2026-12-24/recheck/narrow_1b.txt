@@ -1,0 +1,5 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+# NARROW M1: 60 B frame, 84.6 s on air, header copies 2
+NARROW  M1     -18.0   -18.5 |    18     8    18     4   12.0% |       6 | est  -18.3 evm  -99.0 pilot -1.000 |    60B air  84.6 ovh  92% good    0.6
+FAIL: NARROW M1 @ -18.5 dB FER=12.0%
+== 1 conformance failures ==

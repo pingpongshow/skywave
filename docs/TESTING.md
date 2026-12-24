@@ -47,17 +47,27 @@ does not masquerade as a floor regression.
 
 ### 2. PHY Conformance (bertool)
 
-For each family × mode × CCIR preset, bertool sweeps SNR and asserts the
-[WAVEFORM.md](WAVEFORM.md) conformance targets:
+For each family × mode × preset, bertool sweeps SNR and asserts the
+[WAVEFORM.md](WAVEFORM.md) conformance targets (one-sided binomial slack
+for the trial count):
 
-- ≤10% FER at documented floor (CCIR Moderate)
-- ≤1% FER at floor + 3 dB
-- NET throughput within 5% of table at floor + 10 dB
+- `--preset awgn`: ≤ 10% FER at floor + 1 dB, ≤ 4% at floor + 3 dB
+- fading presets: ≤ 15% FER at floor + 1 dB, ≤ 10% at floor + 3 dB
 
-Also: header decode floors, sync acquisition probability curves, CFO capture
-range (±5 / ±20 Hz), sample-clock offset tolerance (±50 ppm), long-CP
-performance on CCIR Poor. Quick profile (`--quick`: Moderate only, 3 SNR
-points) gates CI; full sweeps run nightly.
+It exits non-zero when a point fails, when an argument names an unknown
+family or mode, and when nothing was measured at all.
+
+**Every trial goes through the modem's 48 kHz converters** with real white
+noise added to the audio (`audioPath`, `sim/radiochain`). Sweeps used to
+feed the receiver complex baseband noise across the whole 12 kHz, which no
+sound card delivers: two estimators that relied on the out-of-band noise
+looked right there and were wrong in the modem (robust-tier process noise,
+CSS SNR). `--baseband` keeps the old path for A/B.
+
+The CI quick profile is `test_conformance` (a few representative points);
+full sweeps are run by hand, with `tools/floor_campaign.sh` for the floor
+tables. Acquisition, CFO capture and drift are covered by `test_chirp`,
+`test_zc` and `test_phy_rx`, and by bertool `--cfo` / `--drift`.
 
 Frame-structure trade-offs are measured here too, not guessed:
 `--css-frames` runs the CSS tier (`M0–M3`) through the **full PHY frame
@@ -142,7 +152,10 @@ label (set 26 read 18.5, set 17 read 8–9). The chain now references the
 SNR to the signal power actually arriving at the channel (samples above
 −30 dB of the burst peak), and the static preset reads within ~3 dB of
 its label. Every soak number recorded before 2026-09-06 (late) sits on
-the mislabeled axis.
+the mislabeled axis. Until 2026-12-24 the chain also added its noise
+before the upconverter took the real part, which folded noise into the
+band: soak numbers up to then ran at 2.7 dB less SNR than their label.
+`radiochain_noise_matches_label` pins the level.
 
 Diagnostic A/B knobs kept from the same round: `SKW_CHANCLASS_DEBUG`
 (per-frame classifier input — pilot excess, EVM, spread, verdict, by
@@ -197,7 +210,7 @@ PC -> soundcard -> SSB rig -> ionosphere -> rig -> soundcard path:
 | Stage | Effects |
 |---|---|
 | TX rig | PTT lead/tail switching clips, drive-level error, ALC soft compression, TX audio bandpass |
-| Path | Watterson fading / AWGN / carrier-point CFO (chansim through the real converters) |
+| Path | Watterson fading / carrier-point CFO (chansim through the real converters), then real white audio noise |
 | RX rig | RX bandpass, mains hum + harmonic, DC offset, impulse static crashes, soundcard clock ppm |
 
 `test_system` cases: clean-path integration; all-impairments-at-once at

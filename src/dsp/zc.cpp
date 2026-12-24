@@ -303,9 +303,21 @@ ZcSyncResult zcRefine(Family family, std::span<const cfloat> rx,
     // (band-limited width ~ N/n, up to ~12 samples for NARROW), and the
     // resulting large apparent delay is both off the tracker's
     // well-conditioned grid region and eats CP margin for nothing.
+    // Expected noise power at one lag: a far tap must also clear it.
+    const double lagNoise = res.noiseVar / std::max(used, 1) * double(n) /
+                            (double(kFftBaseband) * double(kFftBaseband));
+    // Beyond 28 samples the search goes on to the longest CP with a lower
+    // bar: when the late path of a 4-6 ms channel is the stronger one the
+    // peak sits on IT, and the early path - up to a fifth of every FFT
+    // window taken by the next symbol - reads 1.5-2.5 dB low on top of
+    // being the weaker one.
     int firstLag = bestLag;
-    for (int lag = bestLag - 1; lag >= bestLag - 28 && lag >= -31; --lag) {
-      if (magAt(lag) >= 0.5 * best && magAt(lag) >= magAt(lag - 1) &&
+    const int back = cpSamplesAudio(CpMode::Long) / kDecimation + 8;
+    for (int lag = bestLag - 1; lag >= bestLag - back; --lag) {
+      const double bar = lag >= bestLag - 28
+                             ? 0.5 * best
+                             : std::max(0.2 * best, 8.0 * lagNoise);
+      if (magAt(lag) >= bar && magAt(lag) >= magAt(lag - 1) &&
           magAt(lag) >= magAt(lag + 1)) {
         firstLag = lag;
       }
@@ -326,6 +338,27 @@ ZcSyncResult zcRefine(Family family, std::span<const cfloat> rx,
     const int cpRef = cpSamplesAudio(CpMode::Medium) / kDecimation;
     const int backoff = std::clamp(cpRef - (lastLag - firstLag) - 4, 2,
                                    std::max(2, zcWindowBackoff()));
+    // The same search reaching further, for the tracker's tap grid and the
+    // delay-spread report.
+    const double echoMin = std::max(0.1 * best, 8.0 * lagNoise);
+    int echoLag = firstLag;
+    for (int lag = firstLag + 1; lag <= firstLag + kFftBaseband / 2; ++lag) {
+      if (magAt(lag) >= echoMin && magAt(lag) >= magAt(lag - 1) &&
+          magAt(lag) >= magAt(lag + 1)) {
+        echoLag = lag;
+      }
+    }
+    // For the report only: a path so early that the window does not reach
+    // back to it (it is beyond any CP) still counts as spread.
+    int earlyLag = firstLag;
+    for (int lag = firstLag - 1; lag >= firstLag - kFftBaseband / 2; --lag) {
+      if (magAt(lag) >= std::max(0.2 * best, 8.0 * lagNoise) &&
+          magAt(lag) >= magAt(lag - 1) && magAt(lag) >= magAt(lag + 1)) {
+        earlyLag = lag;
+      }
+    }
+    res.spreadSamples = double(echoLag - earlyLag);
+    res.echoSamples = double(echoLag - firstLag + backoff);
     const double tau = double(firstLag) - double(backoff);
     res.blockStart += tau;
     applyTimingShift(family, acc, tau);

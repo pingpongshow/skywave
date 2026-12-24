@@ -1,0 +1,11 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+VHF     M8       6.5     5.5 |     0     0    23     9   16.0% |    5023 | est    3.9 evm    1.7 pilot  0.014 |   300B air   0.7 ovh  35% good  380.0
+VHF     M8       6.5     6.0 |     0     0     2     1    1.5% |    5023 | est    4.4 evm    2.2 pilot  0.014 |   300B air   0.7 ovh  35% good  445.6
+VHF     M8       6.5     6.5 |     0     0     0     0    0.0% |    5023 | est    4.9 evm    2.7 pilot  0.012 |   300B air   0.7 ovh  35% good  452.4
+VHF     M8       6.5     7.0 |     0     0     0     0    0.0% |    5023 | est    5.5 evm    3.2 pilot  0.010 |   300B air   0.7 ovh  35% good  452.4
+VHF     M8       6.5     7.5 |     0     0     0     0    0.0% |    5023 | est    6.0 evm    3.7 pilot  0.008 |   300B air   0.7 ovh  35% good  452.4
+VHF     M8       6.5     8.0 |     0     0     0     0    0.0% |    5023 | est    6.5 evm    4.2 pilot  0.007 |   300B air   0.7 ovh  35% good  452.4
+VHF     M8       6.5     8.5 |     0     0     0     0    0.0% |    5023 | est    7.1 evm    4.7 pilot  0.007 |   300B air   0.7 ovh  35% good  452.4
+VHF     M8       6.5     9.5 |     0     0     0     0    0.0% |    5023 | est    8.2 evm    5.7 pilot  0.004 |   300B air   0.7 ovh  35% good  452.4
+FAIL: VHF M8 @ 5.5 dB FER=16.0%
+== 1 conformance failures ==

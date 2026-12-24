@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cmath>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -231,6 +232,35 @@ TEST_CASE(chirp_timing_accuracy_with_noise) {
     CHECK_EQ(out.size(), 1u);
     if (out.size() == 1) CHECK_NEAR(out[0].startSample, 6000.0, 12.0);
   }
+}
+
+// One infinite sample put a NaN into the detector's noise-floor tracker
+// and no preamble was detected again. Which grid point it hit mattered,
+// so several offsets are tried; the preamble comes 3 s later.
+TEST_CASE(chirp_survives_nonfinite_sample) {
+  int hits = 0, total = 0;
+  for (float bad : {std::numeric_limits<float>::infinity(),
+                    std::numeric_limits<float>::quiet_NaN(), 1e30f}) {
+    for (int off = 0; off < 4; ++off) {
+      std::mt19937 rng(uint32_t(90 + off));
+      std::vector<cfloat> x(size_t(4 * kFsBaseband), cfloat(0, 0));
+      const auto pre = makeChirpPreamble(Family::Wide, ChirpSig::Robust);
+      x.insert(x.end(), pre.begin(), pre.end());
+      x.insert(x.end(), size_t(3 * kFsBaseband), cfloat(0, 0));
+      addNoise3k(x, 10.0, rng);
+      x[size_t(kFsBaseband + off)] = cfloat(bad, 0.0f);
+      ChirpDetector det(Family::Wide);
+      std::vector<ChirpDetection> out;
+      for (size_t i = 0; i < x.size(); i += 360) {
+        det.process(std::span<const cfloat>(x).subspan(
+                        i, std::min<size_t>(360, x.size() - i)),
+                    out);
+      }
+      ++total;
+      if (out.size() == 1 && out[0].sig == ChirpSig::Robust) ++hits;
+    }
+  }
+  CHECK_EQ(hits, total);
 }
 
 SKYTEST_MAIN

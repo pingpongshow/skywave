@@ -1,0 +1,11 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+# WIDE M2: 60 B frame, 13.3 s on air, header copies 2
+WIDE    M2     -10.0   -10.5 |     0     0     0    59   59.0% |      36 | est  -10.4 evm  -99.0 pilot -1.000 |    60B air  13.3 ovh  44% good    1.8
+WIDE    M2     -10.0   -10.0 |     0     0     0     2    2.0% |      36 | est   -9.9 evm  -99.0 pilot -1.000 |    60B air  13.3 ovh  44% good    4.4
+WIDE    M2     -10.0    -9.5 |     0     0     0     0    0.0% |      36 | est   -9.4 evm  -99.0 pilot -1.000 |    60B air  13.3 ovh  44% good    4.5
+WIDE    M2     -10.0    -9.0 |     0     0     0     0    0.0% |      36 | est   -9.0 evm  -99.0 pilot -1.000 |    60B air  13.3 ovh  44% good    4.5
+WIDE    M2     -10.0    -8.5 |     0     0     0     0    0.0% |      36 | est   -8.2 evm  -99.0 pilot -1.000 |    60B air  13.3 ovh  44% good    4.5
+WIDE    M2     -10.0    -8.0 |     0     0     0     0    0.0% |      36 | est   -7.8 evm  -99.0 pilot -1.000 |    60B air  13.3 ovh  44% good    4.5
+WIDE    M2     -10.0    -7.0 |     0     0     0     0    0.0% |      36 | est   -6.6 evm  -99.0 pilot -1.000 |    60B air  13.3 ovh  44% good    4.5
+FAIL: WIDE M2 @ -10.5 dB FER=59.0%
+== 1 conformance failures ==

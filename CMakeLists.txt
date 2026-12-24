@@ -352,6 +352,15 @@ if(BUILD_TESTS)
       ENVIRONMENT "SKW_HARDWARE_TESTS=1;SKW_CHANMEM_PATH="
       DISABLED $<NOT:$<BOOL:${SKW_HARDWARE_TESTS}>>)
   endif()
+  if(BUILD_TOOLS)
+    # A sweep that ran nothing must not report success (M14 has no HF floor).
+    add_test(NAME bertool_empty_sweep_fails
+             COMMAND bertool --families wide --modes 14 --trials 1)
+    add_test(NAME bertool_unknown_family_fails
+             COMMAND bertool --families wdie --modes 8 --trials 1)
+    set_tests_properties(bertool_empty_sweep_fails bertool_unknown_family_fails
+                         PROPERTIES WILL_FAIL TRUE)
+  endif()
   skw_test(test_ptt)
   skw_test(test_monitor_worker)
   skw_test(test_amc)

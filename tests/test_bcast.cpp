@@ -43,6 +43,20 @@ TEST_CASE(morse_timing_and_tone) {
   CHECK(std::abs(fHz - (-700.0)) < 5.0);
 }
 
+// Every keying edge is shaped, the first one included: it once started at
+// full amplitude (a key click), because edges were found by comparing
+// neighbouring samples and the first element has no sample before it.
+TEST_CASE(morse_first_edge_shaped) {
+  const auto s = renderMorseBaseband("K6XYZ", 20);
+  CHECK(std::abs(s[0]) < 0.01f);
+  float step = 0.0f;
+  for (size_t i = 1; i < s.size(); ++i) {
+    step = std::max(step, std::fabs(std::abs(s[i]) - std::abs(s[i - 1])));
+  }
+  CHECK(step < 0.03f);
+  CHECK_NEAR(std::abs(s[60]), 0.5, 1e-3);  // full level after 5 ms
+}
+
 TEST_CASE(broadcast_monitor_reassembly) {
   // Idle engine transmits CQ, BEACON, and a 3-fragment broadcast; a
   // passive monitor decodes everything and reassembles the chain.

@@ -1,0 +1,14 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+MID     M5     -13.0   -14.0 |     0     0    11   185   98.0% |      64 | est  -15.7 evm   -9.9 pilot  0.409 |    60B air  14.5 ovh  74% good    0.1
+MID     M5     -13.0   -13.5 |     0     0     3   181   92.0% |      64 | est  -15.2 evm  -10.4 pilot  0.125 |    60B air  14.5 ovh  74% good    0.3
+MID     M5     -13.0   -13.0 |     0     0     2   122   62.0% |      64 | est  -14.6 evm   -9.2 pilot  0.117 |    60B air  14.5 ovh  74% good    1.6
+MID     M5     -13.0   -12.5 |     0     0     1    39   20.0% |      64 | est  -13.9 evm   -8.9 pilot  0.085 |    60B air  14.5 ovh  74% good    3.3
+MID     M5     -13.0   -12.0 |     0     0     0     7    3.5% |      64 | est  -13.1 evm   -8.2 pilot  0.060 |    60B air  14.5 ovh  74% good    4.0
+MID     M5     -13.0   -11.5 |     0     0     1     1    1.0% |      64 | est  -12.5 evm   -7.7 pilot  0.073 |    60B air  14.5 ovh  74% good    4.1
+MID     M5     -13.0   -11.0 |     0     0     0     0    0.0% |      64 | est  -11.8 evm   -7.1 pilot  0.035 |    60B air  14.5 ovh  74% good    4.1
+MID     M5     -13.0   -10.0 |     0     0     0     0    0.0% |      64 | est  -10.8 evm   -5.9 pilot  0.053 |    60B air  14.5 ovh  74% good    4.1
+FAIL: MID M5 @ -14.0 dB FER=98.0%
+FAIL: MID M5 @ -13.5 dB FER=92.0%
+FAIL: MID M5 @ -13.0 dB FER=62.0%
+FAIL: MID M5 @ -12.5 dB FER=20.0%
+== 4 conformance failures ==

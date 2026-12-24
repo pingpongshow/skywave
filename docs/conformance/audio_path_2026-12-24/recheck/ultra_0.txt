@@ -1,0 +1,6 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+# ULTRA M0: 60 B frame, 24.2 s on air, header copies 2
+ULTRA   M0     -14.0   -14.5 |     0    28    13    18   14.8% |      20 | est  -14.1 evm  -99.0 pilot -1.000 |    60B air  24.2 ovh  77% good    2.1
+ULTRA   M0     -14.0   -14.0 |     0    21     5     2    7.0% |      20 | est  -13.8 evm  -99.0 pilot -1.000 |    60B air  24.2 ovh  77% good    2.3
+FAIL: ULTRA M0 @ -14.5 dB FER=14.8%
+== 1 conformance failures ==

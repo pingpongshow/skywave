@@ -1,0 +1,4 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+ULTRA   M4      -5.0    -4.0 |     2     0     2     2    3.0% |      72 | est   -5.6 evm   -5.6 pilot  0.014 |    60B air   7.5 ovh  56% good    7.8
+ULTRA   M4      -5.0    -2.0 |     0     0     1     0    0.5% |      72 | est   -3.6 evm   -3.7 pilot  0.020 |    60B air   7.5 ovh  56% good    8.0
+== all points pass ==

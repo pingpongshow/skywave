@@ -8,6 +8,7 @@
 
 #include "dsp/css.hpp"
 #include "dsp/fft.hpp"
+#include "dsp/sanitize.hpp"
 #include "dsp/zc.hpp"
 #include "fec/crc.hpp"
 #include "fec/interleave.hpp"
@@ -61,45 +62,111 @@ double fllDriftGain() {
   return g;
 }
 
-// Frame-average channel power in tracker H units (R5): mean in-band FFT
-// power minus the out-of-band noise floor over up to `maxSyms` symbols
-// from the first post-ZC symbol. Guard bins (6 carriers each side) cover
-// the +-55 Hz CFO capture so signal leakage is not counted as noise.
+// OFDM symbols the header codeword occupies.
+int headerSymbolCount(Family family, bool robust) {
+  const int spread = headerSpread(robust);
+  const int g = spreadGroupSymbols(family, spread);
+  int sym = 0;
+  for (int bits = kLdpcNShort; bits > 0; sym += g) {
+    bits -= sourceSymbolsPerGroup(family, sym, spread) *
+            bitsPerSymbol(Constellation::Qpsk);
+  }
+  return sym;
+}
+
+// Process-noise factor of the second walk, the one that runs with the
+// drift FLL gain after a failed decode. A frame can also fail
+// because the channel moves faster than its class's Doppler design, so
+// the retry tracks harder too (x3 in power). Measured on the audio path,
+// FER without -> with (200 trials): CCIR Poor WIDE M8 12 dB 13 -> 5.5%,
+// ULTRA M4 -5 dB 22 -> 16%, WIDE M4 -5 dB 18.5 -> 15%; AWGN at the floor
+// unchanged within the noise. x6 was no better. Used everywhere it costs
+// M5 on AWGN (x2 in the first walk: 14 -> 27.5%).
+constexpr double kRetryMotionFactor = 3.0;
+
+// Frame-average channel power in tracker H units (R5). Noise is separated
+// by CORRELATION, never by looking at out-of-band bins: those are empty
+// behind the real Downconverter (its passband ends ~50 Hz beyond ULTRA's
+// outer carrier), so a floor read there was ~0, the in-band noise counted
+// as channel power, and Q came out up to 10 dB too big at the M4-M6
+// floors (WIDE M4 at -10 dB: 35% FER on the audio path, 2% at baseband).
+// The scattered pilots step one carrier per symbol, so each pilot and the
+// next symbol's neighbour see almost the same channel (37.5 Hz and one
+// symbol apart) with independent noise: the mean of their products is
+// signal power alone, whatever filtering came before.
+//
+// Header symbols only (their CP and carrier set are known). The magnitude
+// is taken per window of 96 symbols (~3 s), which absorbs a constant
+// timing offset or CFO and keeps LO drift from cancelling the sum. A
+// robust header is as long as the averaging needs; a fast one is a dozen
+// symbols, so there the pilots give the NOISE and the in-band power over
+// the first 96 symbols, payload included, gives the average.
 // Returns <= 0 when it cannot be measured.
 double frameMeanChannelPower(Family family, std::span<const cfloat> sig,
-                             int64_t t0, int maxSyms) {
+                             int64_t t0, double cfoHz, double driftRate,
+                             bool robust) {
+  constexpr int kWindow = 96;
   const int n = plan(family).carriers();
   const int symLen =
       kFftBaseband + cpSamplesAudio(CpMode::Medium) / kDecimation;
   const float invTs = 1.0f / ofdmTimeScale(family);
-  std::vector<char> cls(size_t(kFftBaseband), 0);  // 0 noise, 1 in, 2 guard
-  for (int c = -6; c < n + 6; ++c) {
-    cls[size_t(carrierToBasebandBin(family, c))] = (c >= 0 && c < n) ? 1 : 2;
-  }
+  const int hdrSyms = headerSymbolCount(family, robust);
+  const int maxSyms = robust ? hdrSyms : std::max(hdrSyms, kWindow);
   Fft f(kFftBaseband);
   std::vector<cfloat> in(static_cast<size_t>(kFftBaseband)),
       out(static_cast<size_t>(kFftBaseband));
-  double pin = 0, pout = 0;
-  int nin = 0, nout = 0;
+  std::vector<cfloat> prev(static_cast<size_t>(n)), cur(prev);
+  std::vector<char> prevSet(static_cast<size_t>(n), 0), curSet(prevSet);
+  std::complex<double> corr(0, 0);
+  double corrSum = 0, pairPow = 0, inPow = 0;
+  int nPairs = 0, nIn = 0;
+  auto closeWindow = [&] {
+    corrSum += std::abs(corr);
+    corr = {0, 0};
+  };
   for (int k = 0; k < maxSyms; ++k) {
     const int64_t st = t0 + int64_t(k) * symLen + (symLen - kFftBaseband);
     if (st < 0 || st + kFftBaseband > int64_t(sig.size())) break;
-    std::copy(sig.begin() + st, sig.begin() + st + kFftBaseband, in.begin());
+    for (int i = 0; i < kFftBaseband; ++i) {
+      const double t = double(st + i) / kFsBaseband;
+      const double td = double(st + i - t0) / kFsBaseband;
+      const double ph =
+          -2.0 * M_PI * cfoHz * t - M_PI * driftRate * td * td;
+      in[size_t(i)] = sig[size_t(st + i)] *
+                      cfloat(float(std::cos(ph)), float(std::sin(ph)));
+    }
     f.forward(in.data(), out.data());
-    for (int b = 0; b < kFftBaseband; ++b) {
-      const double v = std::norm(out[size_t(b)] * invTs);
-      if (cls[size_t(b)] == 1) {
-        pin += v;
-        ++nin;
-      } else if (cls[size_t(b)] == 0) {
-        pout += v;
-        ++nout;
+    std::fill(curSet.begin(), curSet.end(), 0);
+    for (int c = 0; c < n; ++c) {
+      const cfloat y =
+          out[size_t(carrierToBasebandBin(family, c))] * invTs;
+      inPow += std::norm(y);
+      ++nIn;
+      if (k >= hdrSyms || !isPilotCarrier(c, k)) continue;
+      cur[size_t(c)] = y / pilotValue(c, k);
+      curSet[size_t(c)] = 1;
+      if (c > 0 && prevSet[size_t(c - 1)]) {
+        corr += std::complex<double>(cur[size_t(c)] *
+                                     std::conj(prev[size_t(c - 1)]));
+        pairPow += 0.5 * double(std::norm(cur[size_t(c)]) +
+                                std::norm(prev[size_t(c - 1)]));
+        ++nPairs;
       }
     }
+    std::swap(prev, cur);
+    std::swap(prevSet, curSet);
+    if (k % kWindow == kWindow - 1) closeWindow();
   }
-  if (nin == 0 || nout == 0) return -1.0;
-  const double in_ = pin / nin;
-  return std::max(in_ - pout / nout, 0.05 * in_);
+  closeWindow();
+  if (nPairs == 0) return -1.0;
+  const double in_ = inPow / nIn;
+  const double sigPow = corrSum / nPairs;
+  if (robust) return std::max(sigPow, 0.05 * in_);
+  // Per-bin noise from the boosted pilots: power minus correlation over
+  // the SAME pairs, so the signal's own fluctuation cancels.
+  const double boost = std::pow(10.0, kPilotBoostDb / 10.0);
+  const double noise = std::max(pairPow / nPairs - sigPow, 0.0) * boost;
+  return std::max(in_ - noise, 0.05 * in_);
 }
 // Pilot-residual energy per unit of data-aided (EVM) noise variance on
 // AWGN: the residual of a Kalman-predicted pilot is measurement noise
@@ -111,6 +178,11 @@ double frameMeanChannelPower(Family family, std::span<const cfloat> sig,
 // coefficient is ~1.5, but that figure contains channel motion under
 // Doppler and cannot serve as the reference.)
 constexpr double kPilotNoiseCoefEvm = 0.7;
+
+// Baseband samples short of the default tap grid's end at which an echo
+// switches the tracker to the long grid: an off-grid tap needs grid
+// points on both sides of it.
+constexpr double kEchoGridMargin = 8.0;
 
 // Walks OFDM symbols of one codeword (mirror of appendOfdmSymbols): FFTs
 // each group symbol at integer positions, runs the tracker, despreads with
@@ -144,6 +216,9 @@ struct SymbolWalker {
   // receiveFrame sets fllDriftGain()).
   double fllGainOverride = -1.0;
   bool leftoverCopies = false;  // payload walk only (layout.hpp)
+  // Input level normalization (receiveFrameImpl): the tracker's guards are
+  // absolute numbers around a unit-power channel.
+  float levelScale = 1.0f;
   // Drift retry: a measured linear drift (Hz/s) pre-derotated as a
   // quadratic phase from `driftOrigin` (absolute sample), so the FLL only
   // tracks what the estimate missed. And the trace the estimate comes
@@ -172,7 +247,7 @@ struct SymbolWalker {
     fft.forward(in.data(), out.data());
     // Undo the TX time-domain scale so pilot-measured H matches the
     // ZC-seeded estimate (see ofdmTimeScale).
-    const float invTs = 1.0f / ofdmTimeScale(family);
+    const float invTs = levelScale / ofdmTimeScale(family);
     for (auto& b : out) b *= invTs;
     return true;
   }
@@ -345,6 +420,54 @@ void derotateDrift(const cfloat* src, cfloat* dst, size_t lo, size_t hi,
       step *= acc;
     }
   }
+}
+
+// SNR (3 kHz noise reference) from the two known CSS sync symbols at the
+// start of `x`; `amp` is the per-sample signal amplitude of the matched-
+// filter peak. The noise is measured INSIDE the CSS band only: total power
+// over the whole 12 kHz assumed white noise out to +-6 kHz, and the real
+// Downconverter passes about 3 kHz of it, so the estimate read 6 dB high
+// on the audio path while agreeing with the baseband simulator.
+//
+// The signal is the matched-filter peak, or - once it stands clear of its
+// own noise - the correlation between the two identical symbols, which
+// also counts the energy of the other multipath components and sample-
+// phase loss that the single peak misses (and which would otherwise pass
+// for noise). A median-of-|corr| noise reference saturates instead: chirp
+// correlation SIDELOBES scale with the signal and cap the ratio ~12 dB -
+// AMC needs an estimate that climbs when the channel improves.
+double cssSyncSnr3kDb(Family family, std::span<const cfloat> x,
+                      const std::vector<cfloat>& base, double amp) {
+  const size_t L = base.size();
+  Fft fft{int(L)};
+  std::vector<cfloat> r1(L), r2(L), b(L);
+  fft.forward(x.data(), r1.data());
+  fft.forward(x.data() + L, r2.data());
+  fft.forward(base.data(), b.data());
+  // Inner 90% of the band: clear of every filter edge.
+  const int kMax = int(0.45 * cssPlan(family).bandHz * double(L) / kFsBaseband);
+  double pow = 0.0, ref = 0.0, refAll = 0.0;
+  std::complex<double> cross(0, 0);
+  for (const auto& v : b) refAll += std::norm(v);
+  for (int k = -kMax; k <= kMax; ++k) {
+    const size_t i = size_t(k < 0 ? k + int(L) : k);
+    pow += 0.5 * (std::norm(r1[i]) + std::norm(r2[i]));
+    cross += std::complex<double>(r2[i] * std::conj(r1[i]));
+    ref += std::norm(b[i]);
+  }
+  const double L2 = double(L) * double(L);
+  const double nBins = 2.0 * kMax + 1.0;
+  const double frac = ref / refAll;  // share of the chirp's power in there
+  pow /= L2;
+  double sig = std::min(amp * amp * frac, pow);
+  const double coherent = std::abs(cross) / L2;
+  if (coherent > 4.0 * (pow - sig) / std::sqrt(nBins)) {
+    sig = std::max(sig, std::min(coherent, pow));
+  }
+  const double noise = std::max(pow - sig, 1e-3 * sig);
+  const double noise3k = noise * (3000.0 * double(L) / kFsBaseband) / nBins;
+  return 10.0 * std::log10(std::max(sig / frac, 1e-30) /
+                           std::max(noise3k, 1e-30));
 }
 
 // CSS frame receive (WAVEFORM.md "CSS Deep Tier"): the chirp preamble
@@ -541,24 +664,9 @@ std::optional<RxFrameResult> cssReceiveFrameOnce(
   };
   updateTaps(prof, W, dBest, med, true);
 
-  // Per-sample SNR from the sync region: the correlation peak gives the
-  // signal amplitude (peak ~ kCssSyncSymbols*symLen*a), total power
-  // gives a^2 + sigma^2. (A median-of-|corr| noise reference saturates:
-  // chirp correlation SIDELOBES scale with the signal and cap the
-  // ratio ~12 dB - AMC needs an unbounded estimate to climb out of the
-  // tier when the channel improves.)
-  double snr3k;
-  {
-    const size_t s0 = size_t(W + dBest);
-    double pTot = 0.0;
-    const size_t nTot = size_t(kCssSyncSymbols) * symH;
-    for (size_t n = 0; n < nTot; ++n) pTot += std::norm(rx[s0 + n]);
-    pTot /= double(nTot);
-    const double a = double(peak) / (double(kCssSyncSymbols) * double(symH));
-    const double sig2 = a * a;
-    const double noise2 = std::max(pTot - sig2, sig2 * 1e-3 + 1e-12);
-    snr3k = 10.0 * std::log10(sig2 / noise2) + 6.02;
-  }
+  const double snr3k = cssSyncSnr3kDb(
+      family, std::span<const cfloat>(rx).subspan(size_t(W + dBest)), base,
+      double(peak) / (double(kCssSyncSymbols) * double(symH)));
 
   stage(RxStage::HeaderFail);
   // Section walker: a known SF8 pilot precedes every kCssPilotInterval
@@ -1306,10 +1414,27 @@ std::optional<RxFrameResult> receiveFrameImpl(
     const double nv0 = zc.noiseVar > 0.0
                            ? std::min(zc.noiseVar, h0pow * 0.1)
                            : h0pow * 0.1;
-    const double meanChanPow = frameMeanChannelPower(family, sig, t0, 96);
-    trackerSlot.emplace(family, robust, std::move(h0), nv0, meanChanPow);
+    const double meanChanPow = frameMeanChannelPower(
+        family, sig, t0, zc.cfoHz, driftRateIn, robust);
+    // LEVEL NORMALIZATION. Everything the tracker is seeded with, and
+    // every bin it is fed, is scaled so the ZC-time channel has unit
+    // power. Its numerical floors (noise >= 1e-6, seed power >= 1e-6, ...)
+    // are absolute: on quiet audio (-60 dBFS) they swamped the real noise
+    // and the SNR estimate read low, so the mode stopped climbing.
+    const double g2 = 1.0 / std::max(h0pow, 1e-30);
+    const float g = float(std::sqrt(g2));
+    for (auto& v : h0) v *= g;
+    // An echo the default tap grid cannot represent takes the long one.
+    const bool longEcho =
+        zc.echoSamples > ChannelTracker::kGridSpan - kEchoGridMargin;
+    trackerSlot.emplace(family, robust, std::move(h0), nv0 * g2,
+                        meanChanPow * g2 *
+                            (fllGainOverride >= 0.0 ? kRetryMotionFactor : 1.0),
+                        longEcho ? ChannelTracker::longGridSpan()
+                                 : ChannelTracker::kGridSpan);
     walkerSlot.emplace(SymbolWalker{family, sig, zc.cfoHz, t0, 0,
                                     &*trackerSlot});
+    walkerSlot->levelScale = g;
     walkerSlot->fllGainOverride = fllGainOverride;
     walkerSlot->driftRate = driftRateIn;
     walkerSlot->driftOrigin = double(t0);
@@ -1536,6 +1661,13 @@ std::optional<RxFrameResult> receiveFrameImpl(
   res.snrDb = tracker.snrDb() - ofdmSnrCalDb(family);
   res.snrConverged = tracker.noiseUpdates() >= kSnrConvergedSymbols;
   res.delaySpreadMs = tracker.delaySpreadMs();
+  // An echo beyond the tap grid is invisible to the tracker, which then
+  // reads ~0. Never report a long echo as a short one: take the ZC
+  // block's impulse response, which spans well past the longest CP.
+  if (std::max(zc.echoSamples, zc.spreadSamples) > tracker.gridSpan()) {
+    res.delaySpreadMs = std::max(
+        res.delaySpreadMs, 1000.0 * zc.spreadSamples / kFsBaseband);
+  }
   {
     const auto& h = tracker.h();
     const auto& re = tracker.carrierResid();
@@ -1693,6 +1825,8 @@ std::optional<RxFrameResult> receiveFrame(Family family,
     }
     return r;
   };
+  std::vector<cfloat> finite;
+  if (sanitizeSamples(rx, finite)) rx = finite;
   const auto first = detectFirst(family, rx, detCache);
   if (!first) return finish(std::nullopt);
   const ChirpDetection& hit = *first;

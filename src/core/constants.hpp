@@ -220,6 +220,14 @@ using FloorTable = std::array<double, kNumModes>;
 // 0.5-1.5 dB lower (NARROW M6 Moderate -6.5 -> -8.0). M7 (<= 5.5%
 // leftover) measured unchanged with the copies on/off and keeps its
 // values. Curves: docs/conformance/leftover_m5m7_2026-10-14/.
+// ALL of the above fed the receiver complex baseband noise, not what a
+// sound card delivers. RE-MEASURED 2026-12-24 for M0-M7 through the 48 kHz
+// converters (bertool's default since then; M4-M7 200 trials per 0.5 dB,
+// M0-M3 100, entries near the line re-run with 400 fresh-seed trials):
+// every entry stands with the fixed receiver, except NARROW M1 -18.0 ->
+// -18.5 (12.2% there, 500 trials). The receiver before it failed
+// 5-50% of M4-M7 frames at floor+1 there. M8-M13 checked at floor+1/+3.
+// Curves: docs/conformance/audio_path_2026-12-24/.
 inline constexpr std::array<FloorTable, kNumFamilies> kFloors = {{
     // WIDE
     {{-14.5, -12.5, -10.0, -7.5,
@@ -228,7 +236,7 @@ inline constexpr std::array<FloorTable, kNumFamilies> kFloors = {{
     {{-17.5, -16.0, -14.0, -11.5,
       -15.0, -13.0, -10.5, -7.5, -3.5, -0.5, 2.0, 6.0, 9.5, 13.5, 99.0}},
     // NARROW
-    {{-18.5, -18.0, -17.0, -14.5,
+    {{-18.5, -18.5, -17.0, -14.5,
       -17.5, -16.5, -13.5, -10.5, -6.5, -3.5, -1.0, 2.5, 6.5, 10.5, 99.0}},
     // ULTRA
     {{-14.0, -12.5, -10.0, -7.5,
@@ -367,6 +375,8 @@ inline double fadingFloorDb(Family f, int mode);  // active profile
 // estimate read LOW by a median 0.6 (WIDE/NARROW/ULTRA) and 0.8 (MID) dB.
 // The constants moved down by that much, rounded so the estimate never
 // over-reads (an over-read promotes early; an under-read only late).
+// CHECKED 2026-12-24 through the converters (same points): M4-M6 and
+// M8-M10 read -1.7..+0.5 dB, M7 +0.2..+0.9; constants kept.
 inline constexpr std::array<double, kNumFamilies> kOfdmSnrCalDb = {
     {3.5, 7.5, 10.5, 3.0}};
 // VHF-FM: its floor tables were calibrated against the uncorrected

@@ -1,0 +1,4 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+NARROW  M8      -6.5    -5.5 |     0     0     2     3    2.5% |     352 | est   -5.6 evm    1.9 pilot  0.029 |   300B air   8.4 ovh  27% good   34.7
+NARROW  M8      -6.5    -3.5 |     0     0     0     0    0.0% |     352 | est   -3.7 evm    3.7 pilot  0.023 |   300B air   8.4 ovh  27% good   35.6
+== all points pass ==

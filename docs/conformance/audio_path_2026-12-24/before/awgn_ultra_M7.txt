@@ -1,0 +1,5 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+ULTRA   M7      -3.0    -2.0 |     0     0     0    16   16.0% |     711 | est   -0.9 evm   -1.3 pilot  0.031 |    60B air   4.5 ovh  92% good   11.2
+ULTRA   M7      -3.0     0.0 |     0     0     0     0    0.0% |     711 | est    1.4 evm    0.6 pilot  0.021 |    60B air   4.5 ovh  92% good   13.4
+FAIL: ULTRA M7 @ -2.0 dB FER=16.0%
+== 1 conformance failures ==

@@ -1,0 +1,5 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+MID     M4     -15.0   -14.0 |     0     0     7    10   17.0% |      24 | est  -11.3 evm   -8.1 pilot  0.000 |    60B air  20.7 ovh  52% good    2.4
+MID     M4     -15.0   -12.0 |     0     0     1     0    1.0% |      24 | est  -10.2 evm   -6.9 pilot  0.001 |    60B air  20.7 ovh  52% good    2.9
+FAIL: MID M4 @ -14.0 dB FER=17.0%
+== 1 conformance failures ==

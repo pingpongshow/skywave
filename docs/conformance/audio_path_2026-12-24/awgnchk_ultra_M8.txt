@@ -1,0 +1,4 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+ULTRA   M8       1.0     2.0 |     0     0     0     0    0.0% |    1957 | est    1.7 evm    2.1 pilot  0.006 |   300B air   1.9 ovh  41% good  161.0
+ULTRA   M8       1.0     4.0 |     0     0     0     0    0.0% |    1957 | est    3.9 evm    4.1 pilot  0.006 |   300B air   1.9 ovh  41% good  161.0
+== all points pass ==

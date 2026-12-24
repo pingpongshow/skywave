@@ -1,0 +1,5 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+# NARROW M2: 60 B frame, 65.4 s on air, header copies 2
+NARROW  M2     -17.0   -17.0 |     0     1     8     8    4.2% |       7 | est  -16.9 evm  -99.0 pilot -1.000 |    60B air  65.4 ovh  89% good    0.9
+NARROW  M2     -17.0   -16.5 |     0     0     6     1    1.8% |       7 | est  -16.3 evm  -99.0 pilot -1.000 |    60B air  65.4 ovh  89% good    0.9
+== all points pass ==

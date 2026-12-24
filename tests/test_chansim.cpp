@@ -1,11 +1,14 @@
 #include <cmath>
 #include <complex>
+#include <cstdio>
 #include <random>
 #include <vector>
 
 #include "core/constants.hpp"
 #include "dsp/fft.hpp"
+#include "dsp/updown.hpp"
 #include "sim/chansim.hpp"
+#include "sim/radiochain.hpp"
 #include "skytest.hpp"
 
 using namespace skw;
@@ -174,6 +177,45 @@ TEST_CASE(chansim_clock_offset) {
   // Output shorter by ~ppm.
   double expect = double(n) / (1.0 + 50e-6);
   CHECK_NEAR(double(out.size()), expect, 8.0);
+}
+
+// The radio chain's noise must be what its label says. Added at complex
+// baseband, before the upconverter took the real part, the noise beyond
+// -centerHz folded into the signal band: 2.7 dB more than the label.
+TEST_CASE(radiochain_noise_matches_label) {
+  const double fTone = 1800.0;
+  std::vector<float> tx(size_t(kFsAudio) * 20);
+  for (size_t i = 0; i < tx.size(); ++i) {
+    tx[i] = 0.3f * float(std::sin(2.0 * M_PI * fTone * double(i) / kFsAudio));
+  }
+  RadioChainParams p;
+  p.channel.fading = false;
+  p.channel.snr3kDb = 6.0;
+  auto rx = radioChain(p, tx);
+  Downconverter down;
+  std::vector<cfloat> bb;
+  down.process(rx, bb);
+  // Tone bin against the mean of the bins around it, 1 s blocks (1 Hz).
+  const int n = kFsBaseband;
+  Fft fft(n);
+  std::vector<cfloat> X(static_cast<size_t>(n));
+  const int kt = int(fTone - centerHz());
+  double tone = 0.0, noise = 0.0;
+  int nNoise = 0;
+  for (size_t at = size_t(n); at + 2 * size_t(n) < bb.size(); at += size_t(n)) {
+    fft.forward(bb.data() + at, X.data());
+    for (int k = kt - 3; k <= kt + 3; ++k) tone += std::norm(X[size_t(k)]);
+    for (int k = 20; k <= 800; ++k) {
+      if (std::abs(k - kt) < 20) continue;
+      noise += std::norm(X[size_t(k)]);
+      ++nNoise;
+    }
+  }
+  const double blocks = double(nNoise) / (781.0 - 39.0);
+  const double snr3k =
+      10.0 * std::log10(tone / blocks / (noise / nNoise * 3000.0));
+  std::printf("radio chain set 6.0 dB, measured %.2f dB\n", snr3k);
+  CHECK_NEAR(snr3k, 6.0, 0.4);
 }
 
 SKYTEST_MAIN

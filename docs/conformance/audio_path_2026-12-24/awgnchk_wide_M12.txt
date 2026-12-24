@@ -1,0 +1,4 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+WIDE    M12     13.5    14.5 |     0     0     0     2    1.0% |    5870 | est   15.9 evm   14.3 pilot  0.002 |   300B air   1.2 ovh  68% good  256.5
+WIDE    M12     13.5    16.5 |     0     0     0     0    0.0% |    5870 | est   18.5 evm   16.1 pilot  0.002 |   300B air   1.2 ovh  68% good  259.1
+== all points pass ==

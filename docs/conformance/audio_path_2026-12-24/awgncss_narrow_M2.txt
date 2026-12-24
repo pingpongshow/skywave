@@ -1,0 +1,11 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+# NARROW M2: 60 B frame, 65.4 s on air, header copies 2
+NARROW  M2     -17.0   -17.5 |     1     5     1    33   40.0% |       7 | est  -17.6 evm  -99.0 pilot -1.000 |    60B air  65.4 ovh  89% good    0.6
+NARROW  M2     -17.0   -17.0 |     0     1     1     2    4.0% |       7 | est  -16.9 evm  -99.0 pilot -1.000 |    60B air  65.4 ovh  89% good    0.9
+NARROW  M2     -17.0   -16.5 |     0     0     1     0    1.0% |       7 | est  -16.4 evm  -99.0 pilot -1.000 |    60B air  65.4 ovh  89% good    0.9
+NARROW  M2     -17.0   -16.0 |     0     0     2     0    2.0% |       7 | est  -15.8 evm  -99.0 pilot -1.000 |    60B air  65.4 ovh  89% good    0.9
+NARROW  M2     -17.0   -15.5 |     0     0     0     0    0.0% |       7 | est  -15.2 evm  -99.0 pilot -1.000 |    60B air  65.4 ovh  89% good    0.9
+NARROW  M2     -17.0   -15.0 |     0     0     0     0    0.0% |       7 | est  -14.7 evm  -99.0 pilot -1.000 |    60B air  65.4 ovh  89% good    0.9
+NARROW  M2     -17.0   -14.0 |     0     0     1     0    1.0% |       7 | est  -13.6 evm  -99.0 pilot -1.000 |    60B air  65.4 ovh  89% good    0.9
+FAIL: NARROW M2 @ -17.5 dB FER=40.0%
+== 1 conformance failures ==

@@ -3,6 +3,7 @@
 // despreader -> soft demapper).
 #pragma once
 
+#include <algorithm>
 #include <complex>
 #include <span>
 #include <vector>
@@ -32,8 +33,24 @@ class ChannelTracker {
   // process noise instead of the power at ZC time - a frame that starts in
   // a fade otherwise gets Q 10-20 dB too small and cannot follow the
   // recovery (GAP_CLOSURE_PLAN.md R5). <= 0 keeps the ZC-time scaling.
+  //
+  // gridSpan: how far behind the FFT window start the tap grid reaches, in
+  // baseband samples. The default covers the MEDIUM CP; the long grid the
+  // LONG one. It is not used always: every extra tap is one more unknown
+  // to track, for nothing on a channel that has no such echo.
+  //
+  // h0 should have about unit power (receiver.cpp normalizes the level):
+  // the numerical floors in here are absolute.
   ChannelTracker(Family family, bool robustClass, std::vector<cfloat> h0,
-                 double noiseVar0, double meanChanPow = -1.0);
+                 double noiseVar0, double meanChanPow = -1.0,
+                 double gridSpan = kGridSpan);
+
+  static constexpr double kGridSpan = 56.0;
+  static double longGridSpan() {
+    return std::max(kGridSpan,
+                    double(cpSamplesAudio(CpMode::Long) / kDecimation) + 8.0);
+  }
+  double gridSpan() const { return gridSpan_; }
 
   // Derotate the symbol's bins by the tracked CPE, then update H and the
   // noise estimate from this symbol's pilots. Call once per symbol in
@@ -92,6 +109,7 @@ class ChannelTracker {
   const CarrierMask* mask_ = nullptr;
   std::vector<double> residEma_;    // per carrier; <0 = never visited
   int numTaps_ = 0;
+  double gridSpan_;
   int k0_ = 2;  // grid taps ahead of the window (trackerPreTaps())
   // RTS history: filtered state per recorded symbol, whether that symbol
   // ran the predict step (pilot-less symbols do not), and its R.

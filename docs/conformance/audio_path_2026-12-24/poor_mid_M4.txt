@@ -1,0 +1,4 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+MID     M4      -8.0    -7.0 |     6     0     8     1    7.5% |      24 | est  -10.2 evm   -7.2 pilot  0.002 |    60B air  20.7 ovh  52% good    2.7
+MID     M4      -8.0    -5.0 |     4     0     0     4    4.0% |      24 | est   -8.2 evm   -5.4 pilot  0.002 |    60B air  20.7 ovh  52% good    2.8
+== all points pass ==

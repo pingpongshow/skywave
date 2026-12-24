@@ -1,0 +1,5 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+WIDE    M6      -6.0    -5.0 |     0     0     0    23   23.0% |     326 | est   -4.0 evm   -3.9 pilot  0.042 |    60B air   4.9 ovh  85% good    9.5
+WIDE    M6      -6.0    -3.0 |     0     0     0     0    0.0% |     326 | est   -1.9 evm   -1.8 pilot  0.038 |    60B air   4.9 ovh  85% good   12.3
+FAIL: WIDE M6 @ -5.0 dB FER=23.0%
+== 1 conformance failures ==

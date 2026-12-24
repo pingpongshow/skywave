@@ -37,6 +37,12 @@ never hear each other, so no wire-format field is needed.
 | `MEDIUM` | 192 | 4.0 ms | **32.61 sym/s** | default; covers typical multipath |
 | `LONG` | 288 | 6.0 ms | 30.61 sym/s | severe multihop / NVIS spread |
 
+The receiver equalizes echoes over the whole `LONG` CP: two static paths
+of nearly equal strength, either one the stronger, decode at `M10` up to
+6 ms apart (`rx_long_echo_with_long_cp`). The preamble's sync block and
+the header always use `MEDIUM` CP, so an echo beyond 4 ms costs them some
+SNR whatever the payload CP is. Echoes beyond 6 ms are outside the design.
+
 All rate tables in this document assume `MEDIUM` CP. CP mode is negotiated at
 connect and may be changed with `MODE_CHANGE`.
 
@@ -191,7 +197,11 @@ NET = post-FEC payload rate; GROSS = uncoded rate. Floors are the design
 entry SNR on **AWGN** (3 kHz noise reference, ≤10% FER target) and are
 the `kFloors` table in `core/constants.hpp` (re-measured for v1.2.0,
 1.5–3 dB below the v1.1.0 values; campaign in
-`docs/conformance/floors_v1.2/`). The CCIR fading floors are a
+`docs/conformance/floors_v1.2/`). `M0`–`M7` were measured again on
+2026-12-24 through the modem's 48 kHz converters with audio noise
+(200 trials per 0.5 dB for `M4`–`M7`, 100 for `M0`–`M3`;
+`docs/conformance/audio_path_2026-12-24/`): every entry stands except
+NARROW `M1`, now −18.5. The CCIR fading floors are a
 separate and much higher table (`kFadingFloors`, "Measured FADING floors"
 below) — the AMC keys off those by default. AMC adds hysteresis margins
 on top of whichever table is active
@@ -537,7 +547,7 @@ band is the noise bandwidth, so narrow families reach deepest:
 |---|---:|---:|---:|---:|
 | WIDE | −14.5 | −12.5 | −10.0 | −7.5 |
 | MID | −17.5 | −16.0 | −14.0 | −11.5 |
-| NARROW | −18.5 | −18.0 | −17.0 | −14.5 |
+| NARROW | −18.5 | −18.5 | −17.0 | −14.5 |
 | ULTRA | −14.0 | −12.5 | −10.0 | −7.5 |
 
 These are 1.5–3 dB below the 2026-07-29 table, which was measured on the

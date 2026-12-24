@@ -10,9 +10,9 @@ namespace skw {
 
 ChannelTracker::ChannelTracker(Family family, bool robustClass,
                                std::vector<cfloat> h0, double noiseVar0,
-                               double meanChanPow)
+                               double meanChanPow, double gridSpan)
     : family_(family), robust_(robustClass), h_(std::move(h0)),
-      noiseVar_(std::max(noiseVar0, 1e-6)) {
+      noiseVar_(std::max(noiseVar0, 1e-6)), gridSpan_(gridSpan) {
   // Tap grid at HALF the segment's natural resolution (N/2n): a grid at
   // exactly N/n is an orthogonal DFT over the carrier segment, and any
   // off-grid physical delay then leaks slowly-decaying Dirichlet tails
@@ -22,7 +22,7 @@ ChannelTracker::ChannelTracker(Family family, bool robustClass,
   const int n = plan(family_).carriers();
   const double spacing = double(kFftBaseband) / (2.0 * n);
   k0_ = trackerPreTaps();
-  numTaps_ = 1 + k0_ + int(56.0 / spacing);
+  numTaps_ = 1 + k0_ + int(gridSpan_ / spacing);
   const int T = numTaps_;
   basis_.resize(size_t(n) * T);
   for (int c = 0; c < n; ++c) {

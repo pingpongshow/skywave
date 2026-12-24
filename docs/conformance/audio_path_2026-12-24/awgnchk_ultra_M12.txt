@@ -1,0 +1,4 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+ULTRA   M12     14.0    15.0 |     0     0     0     1    0.5% |    6403 | est   16.4 evm   14.3 pilot  0.002 |   300B air   1.1 ovh  69% good  272.2
+ULTRA   M12     14.0    17.0 |     0     0     0     0    0.0% |    6403 | est   19.1 evm   16.1 pilot  0.002 |   300B air   1.1 ovh  69% good  273.6
+== all points pass ==

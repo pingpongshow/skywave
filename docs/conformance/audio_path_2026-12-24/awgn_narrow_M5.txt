@@ -1,0 +1,14 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+NARROW  M5     -16.5   -17.5 |    28     0   103    67   99.0% |      24 | est  -19.5 evm  -12.3 pilot  0.449 |    60B air  30.6 ovh  68% good    0.0
+NARROW  M5     -16.5   -17.0 |    16     0    65    93   87.0% |      24 | est  -19.1 evm  -10.6 pilot  0.254 |    60B air  30.6 ovh  68% good    0.3
+NARROW  M5     -16.5   -16.5 |     1     0    38    77   58.0% |      24 | est  -18.3 evm  -10.5 pilot  0.098 |    60B air  30.6 ovh  68% good    0.8
+NARROW  M5     -16.5   -16.0 |     0     0    20    22   21.0% |      24 | est  -17.6 evm  -10.0 pilot  0.122 |    60B air  30.6 ovh  68% good    1.5
+NARROW  M5     -16.5   -15.5 |     0     0     6     0    3.0% |      24 | est  -17.2 evm   -9.4 pilot  0.130 |    60B air  30.6 ovh  68% good    1.9
+NARROW  M5     -16.5   -15.0 |     0     0     1     2    1.5% |      24 | est  -16.6 evm   -8.9 pilot  0.081 |    60B air  30.6 ovh  68% good    1.9
+NARROW  M5     -16.5   -14.5 |     0     0     3     0    1.5% |      24 | est  -15.9 evm   -8.2 pilot  0.100 |    60B air  30.6 ovh  68% good    1.9
+NARROW  M5     -16.5   -13.5 |     0     0     0     0    0.0% |      24 | est  -14.6 evm   -7.1 pilot  0.061 |    60B air  30.6 ovh  68% good    2.0
+FAIL: NARROW M5 @ -17.5 dB FER=99.0%
+FAIL: NARROW M5 @ -17.0 dB FER=87.0%
+FAIL: NARROW M5 @ -16.5 dB FER=58.0%
+FAIL: NARROW M5 @ -16.0 dB FER=21.0%
+== 4 conformance failures ==

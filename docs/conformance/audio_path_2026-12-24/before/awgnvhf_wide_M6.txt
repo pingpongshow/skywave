@@ -1,0 +1,5 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+VHF     M6       1.0     1.0 |     0     0     0     0    0.0% |     930 | est    0.8 evm   -2.4 pilot  0.011 |    60B air   1.6 ovh  84% good   38.1
+VHF     M6       1.0     2.0 |     0     0     0     0    0.0% |     930 | est    1.8 evm   -1.4 pilot  0.009 |    60B air   1.6 ovh  84% good   38.1
+VHF     M6       1.0     4.0 |     0     0     0     0    0.0% |     930 | est    3.7 evm    0.4 pilot  0.007 |    60B air   1.6 ovh  84% good   38.1
+== all points pass ==

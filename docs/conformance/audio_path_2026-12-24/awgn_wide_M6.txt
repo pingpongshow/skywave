@@ -1,0 +1,14 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+WIDE    M6      -6.0    -7.0 |     0     0     0   200  100.0% |     326 | est   -7.8 evm  -99.0 pilot -1.000 |    60B air   4.9 ovh  85% good    0.0
+WIDE    M6      -6.0    -6.5 |     0     0     0   196   98.0% |     326 | est   -7.0 evm   -5.6 pilot  0.071 |    60B air   4.9 ovh  85% good    0.2
+WIDE    M6      -6.0    -6.0 |     0     0     0   158   79.0% |     326 | est   -6.5 evm   -5.5 pilot  0.053 |    60B air   4.9 ovh  85% good    2.6
+WIDE    M6      -6.0    -5.5 |     0     0     0    72   36.0% |     326 | est   -5.9 evm   -4.8 pilot  0.040 |    60B air   4.9 ovh  85% good    7.9
+WIDE    M6      -6.0    -5.0 |     0     0     0    11    5.5% |     326 | est   -5.4 evm   -4.6 pilot  0.016 |    60B air   4.9 ovh  85% good   11.6
+WIDE    M6      -6.0    -4.5 |     0     0     0     1    0.5% |     326 | est   -4.7 evm   -3.9 pilot  0.020 |    60B air   4.9 ovh  85% good   12.2
+WIDE    M6      -6.0    -4.0 |     0     0     0     0    0.0% |     326 | est   -4.2 evm   -3.4 pilot  0.019 |    60B air   4.9 ovh  85% good   12.3
+WIDE    M6      -6.0    -3.0 |     0     0     0     0    0.0% |     326 | est   -2.9 evm   -2.2 pilot  0.020 |    60B air   4.9 ovh  85% good   12.3
+FAIL: WIDE M6 @ -7.0 dB FER=100.0%
+FAIL: WIDE M6 @ -6.5 dB FER=98.0%
+FAIL: WIDE M6 @ -6.0 dB FER=79.0%
+FAIL: WIDE M6 @ -5.5 dB FER=36.0%
+== 4 conformance failures ==

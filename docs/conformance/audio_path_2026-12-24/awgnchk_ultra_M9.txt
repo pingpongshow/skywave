@@ -1,0 +1,4 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+ULTRA   M9       3.5     4.5 |     0     0     0     0    0.0% |    2272 | est    4.3 evm    4.5 pilot  0.005 |   300B air   1.7 ovh  44% good  175.5
+ULTRA   M9       3.5     6.5 |     0     0     0     0    0.0% |    2272 | est    6.5 evm    6.5 pilot  0.004 |   300B air   1.7 ovh  44% good  175.5
+== all points pass ==

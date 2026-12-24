@@ -1,0 +1,5 @@
+family  mode   floor     snr | noDet   zcF  hdrF  payF     FER |   netEff
+NARROW  M4     -17.5   -16.5 |     1     0    15     7   23.0% |      12 | est  -13.9 evm   -8.2 pilot  0.000 |    60B air  40.6 ovh  51% good    1.1
+NARROW  M4     -17.5   -14.5 |     0     0     0     0    0.0% |      12 | est  -12.8 evm   -6.8 pilot  0.011 |    60B air  40.6 ovh  51% good    1.5
+FAIL: NARROW M4 @ -16.5 dB FER=23.0%
+== 1 conformance failures ==

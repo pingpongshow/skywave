@@ -42,6 +42,42 @@ double uniform01(uint64_t& s) {
 
 }  // namespace
 
+void addAudioNoise(std::vector<float>& audio, double snr3kDb,
+                   double refSignalPower, uint64_t seed) {
+  if (snr3kDb >= 90.0) return;  // Chansim's "no noise" convention
+  // Upconverted, a complex baseband of power P is a real signal of power
+  // P/2; white real noise of variance v has v * 3000 / 24000 in 3 kHz.
+  const double snr = std::pow(10.0, snr3kDb / 10.0);
+  const double std =
+      std::sqrt(refSignalPower / 2.0 / snr * (kFsAudio / 2.0) / 3000.0);
+  uint64_t rng = skwHash(seed ^ 0x415544494F4Eull);  // "AUDION"
+  for (size_t i = 0; i < audio.size(); i += 2) {
+    const double u1 = uniform01(rng), u2 = uniform01(rng);
+    const double r = std::sqrt(-2.0 * std::log(u1)) * std;
+    audio[i] += float(r * std::cos(2 * M_PI * u2));
+    if (i + 1 < audio.size()) {
+      audio[i + 1] += float(r * std::sin(2 * M_PI * u2));
+    }
+  }
+}
+
+std::vector<cfloat> audioPath(const ChansimParams& p,
+                              std::span<const cfloat> tx12k) {
+  ChansimParams cp = p;
+  cp.snr3kDb = 99.0;  // the noise belongs in the audio domain
+  auto faded = Chansim::run(cp, tx12k);
+  Upconverter up;
+  std::vector<float> audio;
+  up.process(faded, audio);
+  audio.resize(audio.size() + 2000, 0.0f);  // flush the converters' delay
+  addAudioNoise(audio, p.snr3kDb, p.refSignalPower, p.seed);
+  Downconverter down;
+  std::vector<cfloat> bb;
+  down.process(audio, bb);
+  for (auto& v : bb) v *= 2.0f;  // real mixing halves the amplitude
+  return bb;
+}
+
 std::vector<float> radioChain(const RadioChainParams& p,
                               std::span<const float> tx48k) {
   std::vector<float> a(tx48k.begin(), tx48k.end());
@@ -99,10 +135,17 @@ std::vector<float> radioChain(const RadioChainParams& p,
       }
       if (n > 0 && sum > 0.0) cp.refSignalPower = sum / double(n);
     }
+    // The noise is added AFTER the up-conversion, as real audio noise.
+    // Added at complex baseband (as this once did), the noise beyond
+    // -centerHz folded back into the signal band when the upconverter
+    // took the real part: 2.7 dB more noise than the label.
+    const double snr3kDb = cp.snr3kDb;
+    cp.snr3kDb = 99.0;
     auto faded = Chansim::run(cp, bb);
     Upconverter up;
     std::vector<float> back;
     up.process(faded, back);
+    addAudioNoise(back, snr3kDb, cp.refSignalPower, cp.seed);
     a = std::move(back);
   }
 
