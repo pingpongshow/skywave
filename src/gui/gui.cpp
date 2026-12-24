@@ -82,7 +82,7 @@ std::string explainError(const std::string& cmd, const std::string& resp) {
       why = "the modem is busy (a call or session is in progress)";
     else if (verb == "DISCONNECT") why = "there is no session to disconnect";
     else if (verb == "ENCRYPTION")
-      why = arg == "ON" ? "install a key first (and only while no session is active)"
+      why = arg != "OFF" ? "install a key first (and only while no session is active)"
                         : "only while no session is active";
     else if (verb == "ENCRYPTKEY") why = "only while no session is active";
     else if (verb == "KEYROTATE") why = "needs an encrypted session";
@@ -1063,7 +1063,8 @@ void Gui::syncFromModem() {
   snprintf(ctl_.pttPort, sizeof(ctl_.pttPort), "%s", pttPortSaved_.c_str());
   ctl_.pttLead = pttLeadSaved_ = atoi(worker_.pttGet("LEAD").c_str());
   ctl_.pttTail = pttTailSaved_ = atoi(worker_.pttGet("TAIL").c_str());
-  ctl_.encrypt = c.cryptoEnabled;
+  ctl_.encrypt = c.cryptoEnabled || c.cryptoRequired;
+  ctl_.encryptRequire = c.cryptoRequired;
   status_ = worker_.status();
   fields_ = parseFields(status_.status);
   seenFamily_ = status_.family;
@@ -1301,9 +1302,17 @@ void Gui::actInstallPsk() {
 }
 void Gui::actEncryption() {
   const bool on = ctl_.encrypt;
-  apply(std::string("ENCRYPTION ") + (on ? "ON" : "OFF"), [this, on] { ctl_.encrypt = !on; },
-        [this, on](const std::string&) {
-          setNotice(on ? "Encryption requested for the next session." : "Encryption off.",
+  const bool require = on && ctl_.encryptRequire;
+  auto reset = [this] {
+    const Config c = worker_.config();
+    ctl_.encrypt = c.cryptoEnabled || c.cryptoRequired;
+    ctl_.encryptRequire = c.cryptoRequired;
+  };
+  apply(std::string("ENCRYPTION ") + (require ? "REQUIRE" : on ? "ON" : "OFF"), reset,
+        [this, on, require](const std::string&) {
+          ctl_.encryptRequire = require;
+          setNotice(require ? "Unencrypted sessions will be refused."
+                    : on ? "Encryption requested for the next session." : "Encryption off.",
                     false);
           actSecurityRefresh();
         });
@@ -1509,11 +1518,16 @@ void Gui::drawSecurityTab() {
   if (ImGui::Button("Install")) actInstallPsk();
   if (ImGui::Checkbox("Request encryption", &ctl_.encrypt)) actEncryption();
   ImGui::SameLine();
+  ImGui::BeginDisabled(!ctl_.encrypt);
+  if (ImGui::Checkbox("Refuse unencrypted", &ctl_.encryptRequire)) actEncryption();
+  ImGui::EndDisabled();
+  ImGui::SameLine();
   if (ImGui::Button("Rotate keys")) actKeyRotate();
   ImGui::PushStyleColor(ImGuiCol_Text, col::dim);
   ImGui::TextWrapped(
       "Both stations need the same key. Key and encryption changes are accepted while idle "
-      "only; a session with a key mismatch is refused, never downgraded to cleartext. "
+      "only. A key mismatch is refused; a station without encryption still connects in the "
+      "clear, unless you refuse unencrypted sessions. "
       "ENCRYPT=ON appears once an encrypted session is up.");
   ImGui::PopStyleColor();
 }

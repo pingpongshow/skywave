@@ -340,6 +340,7 @@ void Config::applyEntry(const std::string& full, const std::string& val) {
     // Zero or less used to switch the watchdog off without a word.
     else if (full == "modem.tx_watchdog_s") { double w; okv = parseDouble(val, w) && w > 0.0; if (okv) txWatchdogSec = w; }
     else if (full == "crypto.enabled") okv = parseBool(val, cryptoEnabled);
+    else if (full == "crypto.required") okv = parseBool(val, cryptoRequired);
     else if (full == "crypto.psk") {
       // Exactly 32 bytes of hex (what ENCRYPTKEY accepts) or empty. Other
       // text used to be decoded leniently into a garbage key.
@@ -432,6 +433,7 @@ IniEntries Config::toEntries() const {
   put("modem.tx_watchdog_s", num(txWatchdogSec));
   unknown("modem");
   put("crypto.enabled", b(cryptoEnabled));
+  put("crypto.required", b(cryptoRequired));
   put("crypto.psk", cryptoPsk);
   unknown("crypto");
   put("voice.codec", voiceCodec);

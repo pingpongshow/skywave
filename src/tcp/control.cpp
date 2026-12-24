@@ -212,10 +212,16 @@ std::string handleControlLine(const std::string& line, ControlBackend& be) {
     if (verb == "SECURITY") return "SECURITY " + be.securityLine();
     if (verb == "ENCRYPTION") {
       if (argc == 0) return "SECURITY " + be.securityLine();
-      auto v = parseOnOff(tok[1]);
+      // REQUIRE: as ON, and refuse a session that would be in the clear.
+      const bool require = upper(tok[1]) == "REQUIRE";
+      auto v = require ? std::optional<bool>(true) : parseOnOff(tok[1]);
       if (!v) return "ERROR:BADARG";
       // Refused without a PSK, or while a session is up (SECURITY.md).
-      return be.setEncryption(*v) ? "ENCRYPTION " + onOff(*v)
+      if (require) {
+        return be.setEncryption(true, true) ? "ENCRYPTION REQUIRE"
+                                            : "ERROR:STATE";
+      }
+      return be.setEncryption(*v, false) ? "ENCRYPTION " + onOff(*v)
                                   : "ERROR:STATE";
     }
     if (verb == "ENCRYPTKEY") {

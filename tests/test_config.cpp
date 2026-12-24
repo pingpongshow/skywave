@@ -56,6 +56,7 @@ TEST_CASE(config_roundtrip_all_keys) {
   c.carrierMasking = false;
   c.txWatchdogSec = 90;
   c.cryptoEnabled = true;
+  c.cryptoRequired = true;
   c.cryptoPsk = "00112233445566778899AABBCCDDEEFF00112233445566778899aabbccddeeff";
   c.voiceCodec = "1300";
   c.guiEnabled = true;
@@ -85,6 +86,7 @@ TEST_CASE(config_roundtrip_all_keys) {
   CHECK(!d.carrierMasking);
   CHECK_NEAR(d.txWatchdogSec, 90.0, 1e-12);
   CHECK(d.cryptoEnabled);
+  CHECK(d.cryptoRequired);
   CHECK_EQ(d.cryptoPsk, c.cryptoPsk);
   CHECK_EQ(d.voiceCodec, "1300");
   CHECK(d.guiEnabled);

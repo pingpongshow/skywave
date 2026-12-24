@@ -132,7 +132,7 @@ same form (`LISTEN` → `LISTEN ON`).
 
 | Command | Meaning |
 |---|---|
-| `ENCRYPTION [ON\|OFF]` | request encryption for future connects; without an argument it answers the `SECURITY` line |
+| `ENCRYPTION [ON\|OFF\|REQUIRE]` | request encryption for future connects; `ON` still accepts a station that cannot encrypt (and says so: `EVT:CRYPTO CLEARTEXT`), `REQUIRE` refuses it; without an argument it answers the `SECURITY` line |
 | `ENCRYPTKEY <hex>` | load PSK material |
 | `KEYROTATE` | rotate epoch on live encrypted session |
 | `SECURITY` | auth/encrypt/epoch summary |
@@ -185,6 +185,9 @@ EVT:MODE <Mx> <net_bps>
 EVT:SNR <local_db> <remote_db|->
 EVT:BUSY <0|1>
 EVT:STREAM_REPLAY <bytes>    # re-sent after a peer restart; see below
+EVT:STREAM_DISCARD <bytes>   # unsent data for the previous station dropped
+EVT:CRYPTO CLEARTEXT         # encryption requested, but this session has none
+EVT:CRYPTO REQUIRED          # refused here: the session would be in the clear
 EVT:VOICE <state>             # OPEN, TALKING, STOPPED, CLOSED
 EVT:VOICE CODEC <700C|1300|2400|3200>  # the voice codec stepped mid-talkspurt
 EVT:VOICE BCAST <tag>        # a broadcast started playing out (sender tag, hex)
@@ -206,6 +209,7 @@ that its call had failed and with no way to tell "nobody answered" from
 | `NO_ANSWER` | called, the CALL retry budget ran out unanswered |
 | `NO_START_ACK` | the peer answered the CALL but never acknowledged the START |
 | `REFUSED` | the peer rejected the START (version, family, capability conflict, failed key exchange) |
+| `ENCRYPTION_REQUIRED` | one end insists on encryption and the other did not offer it |
 | `TIMEOUT` | answered a CALL, the peer's START never arrived |
 
 `EVT:STREAM_REPLAY <bytes>` is emitted when the peer restarted and could

@@ -178,11 +178,11 @@ stays readable — a monitor still shows it — and carries an 8-byte MAC:
 
 | Surface | Behavior |
 |---|---|
-| `SECURITY` | `SECURITY AUTH=<ON\|OFF> ENCRYPT=<ON\|OFF> EPOCH=<n> PSK=<SET\|NONE> REQUEST=<ON\|OFF>` (AUTH/ENCRYPT/EPOCH: the live session; PSK/REQUEST: what the next session uses) |
-| `ENCRYPTION ON\|OFF` | request/withdraw encryption for future connects |
+| `SECURITY` | `SECURITY AUTH=<ON\|OFF> ENCRYPT=<ON\|OFF> EPOCH=<n> PSK=<SET\|NONE> REQUEST=<ON\|OFF\|REQUIRED>` (AUTH/ENCRYPT/EPOCH: the live session; PSK/REQUEST: what the next session uses) |
+| `ENCRYPTION ON\|OFF\|REQUIRE` | request/withdraw encryption for future connects; `REQUIRE` also refuses a session without it |
 | `ENCRYPTKEY <hex>` | install PSK |
 | `KEYROTATE` | manual epoch bump on live encrypted session |
-| INI `[crypto]` | `enabled`, `psk` |
+| INI `[crypto]` | `enabled`, `required`, `psk` |
 | GUI | Security page, crypto builds only |
 
 ## Threat Model Notes (Explicit Non-Goals)

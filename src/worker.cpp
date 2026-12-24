@@ -549,6 +549,9 @@ void ModemWorker::rebuildEngine() {
   ec.cpAuto = cfg_.cpMode < 0;
   ec.cwId = cfg_.cwId;
   ec.cwWpm = cfg_.cwWpm;
+  // In every build: a modem that cannot encrypt then refuses all sessions
+  // instead of quietly running the first one in the clear.
+  ec.policy.requireEncryption = cfg_.cryptoRequired;
 #ifdef SKW_HAVE_CRYPTO
   // Encryption is advertised only with a usable PSK and hardware AES.
   // (Config load and ENCRYPTKEY both validate the hex; a bad value is no
@@ -556,11 +559,15 @@ void ModemWorker::rebuildEngine() {
   if (auto psk = hexDecode(cfg_.cryptoPsk); psk && psk->size() == kPskBytes) {
     ec.psk = std::move(*psk);
   }
-  if (cfg_.cryptoEnabled && ec.psk.size() == kPskBytes &&
+  if ((cfg_.cryptoEnabled || cfg_.cryptoRequired) && ec.psk.size() == kPskBytes &&
       CryptoSession::available()) {
     ec.policy.caps |= kCapEncryption;
   }
 #endif
+  if (ec.policy.requireEncryption && !(ec.policy.caps & kCapEncryption)) {
+    SKW_WARN("crypto.required is set but encryption is not available here "
+             "(no key, or no support): every session will be refused");
+  }
   engine_.emplace(std::move(ec));
   if (carry) engine_->adoptTxCarryover(std::move(*carry));
   // The constellation tap costs a divide per symbol and an allocation
@@ -1323,7 +1330,11 @@ void ModemWorker::updateStateEventsLocked() {
           reason = wasConnected ? "LINK" : "NO_START_ACK";
           break;
         case FsmDiscCause::StartNak:
-          reason = wasConnected ? "LINK" : "REFUSED";
+          reason = wasConnected ? "LINK"
+                   : engine_->lastRefusal() ==
+                           StartNakReason::EncryptionRequired
+                       ? "ENCRYPTION_REQUIRED"
+                       : "REFUSED";
           break;
         case FsmDiscCause::IdleTimeout:
           reason = wasConnected ? "LINK" : "TIMEOUT";
@@ -1942,13 +1953,15 @@ std::string ModemWorker::securityLine() {
          " ENCRYPT=" + (engine_->cryptoActive() ? "ON" : "OFF") +
          " EPOCH=" + std::to_string(engine_->cryptoEpoch()) +
          " PSK=" + (cfg_.cryptoPsk.size() == kPskBytes * 2 ? "SET" : "NONE") +
-         " REQUEST=" + (cfg_.cryptoEnabled ? "ON" : "OFF");
+         " REQUEST=" + (cfg_.cryptoRequired  ? "REQUIRED"
+                       : cfg_.cryptoEnabled ? "ON"
+                                            : "OFF");
 #else
   return "";
 #endif
 }
 
-bool ModemWorker::setEncryption(bool on) {
+bool ModemWorker::setEncryption(bool on, bool require) {
 #ifdef SKW_HAVE_CRYPTO
   std::lock_guard lock(modemMutex_);
   // Rejected while a session exists, and ON requires an installed PSK
@@ -1959,10 +1972,12 @@ bool ModemWorker::setEncryption(bool on) {
     return false;
   }
   cfg_.cryptoEnabled = on;
+  cfg_.cryptoRequired = on && require;
   requestRebuildLocked();
   return true;
 #else
   (void)on;
+  (void)require;
   return false;
 #endif
 }

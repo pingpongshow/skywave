@@ -76,6 +76,8 @@ struct Config {
   double txWatchdogSec = kTxWatchdogDefaultSec;
   // [crypto]
   bool cryptoEnabled = false;
+  // Refuse a session that would run in the clear (implies cryptoEnabled).
+  bool cryptoRequired = false;
   std::string cryptoPsk;
   // [voice]
   std::string voiceCodec = "auto";

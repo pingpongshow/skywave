@@ -27,6 +27,9 @@
 #include "io/ptt.hpp"
 #include "io/ring.hpp"
 #include "skytest.hpp"
+#ifdef SKW_HAVE_CRYPTO
+#include "crypto/session.hpp"
+#endif
 #include "worker.hpp"
 
 using namespace skw;
@@ -682,5 +685,25 @@ TEST_CASE(ptt_tcp_key_survives_server_restart) {
   CHECK(ok);
   CHECK_EQ(second.readAll(4, 2.0), std::string("KEY\n"));
 }
+
+#ifdef SKW_HAVE_CRYPTO
+TEST_CASE(encryption_can_be_required) {
+  Rig r;
+  r.start();
+  const std::string key(64, 'a');
+  if (r.w->control("ENCRYPTION REQUIRE") == "ERROR:STATE") {  // no key yet
+    CHECK_EQ(r.w->control("ENCRYPTKEY " + key), std::string("ENCRYPTKEY"));
+  } else {
+    CHECK(false);
+  }
+  if (!CryptoSession::available()) return;
+  CHECK_EQ(r.w->control("ENCRYPTION REQUIRE"), std::string("ENCRYPTION REQUIRE"));
+  CHECK(r.w->config().cryptoRequired);
+  CHECK(r.w->control("SECURITY").find("REQUEST=REQUIRED") != std::string::npos);
+  CHECK_EQ(r.w->control("ENCRYPTION ON"), std::string("ENCRYPTION ON"));
+  CHECK(!r.w->config().cryptoRequired);
+  CHECK_EQ(r.w->control("ENCRYPTION SOMETIMES"), std::string("ERROR:BADARG"));
+}
+#endif
 
 SKYTEST_MAIN

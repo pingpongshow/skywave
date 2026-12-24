@@ -526,14 +526,14 @@ LinkEngine::TxCarryover LinkEngine::takeTxCarryover() {
   c.tx = std::move(protoTx_);
   protoTx_ = ProtoTx();
   c.paused = pausedForResume_;
-  if (c.paused) c.peer = resumeCtx_.remoteCall;
+  if (c.paused) c.peer = pipelinePeer_;
   return c;
 }
 
 void LinkEngine::adoptTxCarryover(TxCarryover c) {
   protoTx_ = std::move(c.tx);
   pausedForResume_ = c.paused;
-  if (c.paused) resumeCtx_.remoteCall = c.peer;
+  if (c.paused) pipelinePeer_ = c.peer;
 }
 
 void LinkEngine::connectTo(const std::string& call, double now) {

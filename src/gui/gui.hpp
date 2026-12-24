@@ -122,6 +122,7 @@ class Gui {
     int pttLead = 50, pttTail = 20;
     char psk[80] = {0};
     bool encrypt = false;
+    bool encryptRequire = false;
   };
   struct Notice {
     std::string text;

@@ -74,7 +74,7 @@ struct ControlBackend {
   // and the dispatcher answers ERROR:UNSUPPORTED) -----------------------
   virtual bool cryptoSupported() { return false; }
   virtual std::string securityLine() { return ""; }
-  virtual bool setEncryption(bool /*on*/) { return false; }
+  virtual bool setEncryption(bool /*on*/, bool /*require*/) { return false; }
   virtual bool setPsk(const std::string& /*hex*/) { return false; }
   virtual bool keyRotate() { return false; }
 

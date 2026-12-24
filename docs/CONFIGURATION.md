@@ -131,7 +131,8 @@ sideband-inversion correction are always on and have no keys.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | request encryption on future connects |
+| `enabled` | `false` | request encryption on future connects. A station that cannot encrypt still connects, in the clear, with `EVT:CRYPTO CLEARTEXT` |
+| `required` | `false` | refuse a session that would run in the clear (implies `enabled`). Without a usable key every session is refused |
 | `psk` | empty | 64 hex chars (32 bytes), either case. Anything else loads as **no key** with a `WARN` (the value is not logged) |
 
 ### `[voice]` (voice builds only)
