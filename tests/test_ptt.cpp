@@ -653,6 +653,70 @@ TEST_CASE(dead_ptt_driver_does_not_cut_later_bursts) {
   CHECK(r.count("EVT:TX_WATCHDOG") <= before + 1);
 }
 
+// stop() releases the rig itself: what follows on the way out can hang.
+TEST_CASE(stopping_the_worker_unkeys) {
+  PttServer server;
+  CHECK(server.start());
+  Config c;
+  c.callsign = "W1AW";
+  c.pttMethod = PttMethod::Tcp;
+  c.pttTarget = "127.0.0.1:" + std::to_string(server.port());
+  SteadyClock clock;
+  SampleRing rx{size_t(kFsAudio)}, tx{size_t(kFsAudio)};
+  ModemWorker w(c, clock, rx, tx);
+  w.start();
+  w.control("TXTEST 20");
+  CHECK_EQ(server.readAll(4, 3.0), std::string("KEY\n"));
+  w.stop();
+  CHECK_EQ(server.readAll(10, 1.0), std::string("KEY\nUNKEY\n"));
+  CHECK_EQ(tx.readAvailable(), size_t(0));
+}
+
+// A PTT server lost mid-burst: later bursts play, unkeyed, in full. They
+// were timed from the lost burst and cut at their first sample.
+TEST_CASE(ptt_server_lost_mid_burst_does_not_cut_later_bursts) {
+  auto server = std::make_unique<PttServer>();
+  CHECK(server->start());
+  Rig r(PttMethod::Tcp, "127.0.0.1:" + std::to_string(server->port()));
+  r.cfg.txWatchdogSec = 10.0;
+  r.start();
+  r.w->control("TXTEST 3");
+  r.run(1.0);
+  CHECK_EQ(server->readAll(4, 2.0), std::string("KEY\n"));
+  server.reset();
+  r.run(30.0);
+  for (int i = 0; i < 2; ++i) {
+    r.played = 0;
+    r.w->control("TXTEST 3");
+    r.run(20.0);
+    CHECK(r.played > size_t(2.5 * kFsAudio));
+  }
+}
+
+// A long broadcast is many bursts back to back: together they ran into
+// the watchdog, which cut one of them and let the next key at once.
+TEST_CASE(long_broadcast_does_not_trip_the_watchdog) {
+  Rig r;
+  r.start();
+  CHECK_EQ(r.w->control("BCAST " + std::string(2 * 4096, 'a')),
+           std::string("BCAST 4096"));
+  int releases = 0;
+  double longest = 0.0, keyed = 0.0;
+  bool was = false;
+  for (int i = 0; i < 8000; ++i) {
+    r.step();
+    const bool on = r.ptt();
+    keyed = on ? keyed + 0.05 : 0.0;
+    longest = std::max(longest, keyed);
+    if (was && !on) ++releases;
+    was = on;
+  }
+  CHECK_EQ(r.count("EVT:TX_WATCHDOG"), 0);
+  CHECK(releases > 3);
+  CHECK(longest < 60.0);
+  CHECK(!was);
+}
+
 // `localhost` is ::1 first on many systems; a server on 127.0.0.1 only
 // must still be found.
 TEST_CASE(ptt_tcp_tries_every_address) {

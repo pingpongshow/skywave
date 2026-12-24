@@ -433,6 +433,15 @@ as `EVT:STREAM_DISCARD <bytes>` (compressed size, approximate); bytes
 submitted while that station is being called are held apart and sent to it.
 A call that never comes up leaves the paused session as it was.
 
+The same event reports every other loss of unsent data: data submitted for a
+call that failed with no session paused behind it, or left when a session
+ended without `RESUME` (operator disconnect, `ABORT`, an encrypted session,
+which never resumes).
+
+Data submitted while idle, with no session paused, has no addressee yet: it
+goes to the next session, **whoever starts it**. An application that must
+not send to a stranger submits after `EVT:CONNECTED`.
+
 ### Turn-Taking
 
 Every connected session runs turn-taking (until the legacy occupancy-gate

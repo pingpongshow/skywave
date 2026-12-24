@@ -1413,6 +1413,35 @@ TEST_CASE(m2_disc_ack_stays_on_the_session_family) {
   CHECK_EQ(discs, 1);
 }
 
+// ...and when the station that adopted it is the one that hangs up: its
+// DISC went out on its own family, where the peer does not listen.
+TEST_CASE(m2_disc_goes_out_on_the_session_family) {
+  Pair p(30.0, 91);
+  p.a = LinkEngine(Pair::makeCfg("W1AW", Family::Mid));
+  CHECK(p.connect(400));
+  for (int i = 0; i < 40; ++i) p.step();
+  p.b.disconnect(p.now);
+  int discs = 0;
+  bool acked = false;
+  for (int i = 0; i < 2000 && p.b.state() != FsmState::Idle; ++i) {
+    auto bA = p.a.tick(p.now);
+    auto bB = p.b.tick(p.now);
+    p.now += 0.05 + airSec(bA) + airSec(bB);
+    if (bA) {
+      auto r = receiveFrame(Family::Mid, padded(*bA));
+      acked |= r && r->header.frameType == uint8_t(LinkType::DiscAck);
+      p.b.rxBurst(padded(*bA), p.now);
+    }
+    if (bB) {
+      auto r = receiveFrame(Family::Mid, padded(*bB));
+      if (r && r->header.frameType == uint8_t(LinkType::Disc)) ++discs;
+      p.a.rxBurst(padded(*bB), p.now);
+    }
+  }
+  CHECK(acked);
+  CHECK_EQ(discs, 1);
+}
+
 // M0-M3 without the CSS tier: neither a MODE_CHANGE nor a START_ACK may
 // put a session there, and a START_ACK may only lower the proposal.
 TEST_CASE(m2_peer_cannot_select_a_mode_we_do_not_have) {

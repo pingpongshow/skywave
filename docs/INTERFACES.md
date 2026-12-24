@@ -187,8 +187,9 @@ EVT:DISCONNECTED <reason>   # see the reason table below
 EVT:MODE <Mx> <net_bps>
 EVT:SNR <local_db> <remote_db|->
 EVT:BUSY <0|1>
+EVT:CONNECT_DROPPED <call>   # a CONNECT waiting for new settings; see below
 EVT:STREAM_REPLAY <bytes>    # re-sent after a peer restart; see below
-EVT:STREAM_DISCARD <bytes>   # unsent data for the previous station dropped
+EVT:STREAM_DISCARD <bytes>   # unsent data dropped (PROTOCOL.md, Resume)
 EVT:CRYPTO CLEARTEXT         # encryption requested, but this session has none
 EVT:CRYPTO REQUIRED          # refused here: the session would be in the clear
 EVT:VOICE <state>             # OPEN, TALKING, STOPPED, CLOSED
@@ -256,13 +257,16 @@ codec unplugged, driver stalled). PTT is released within about a second,
 the audio still queued is discarded and never played, and every transmit
 command answers `ERROR:STATE` until `EVT:AUDIO OK`. The modem reopens the
 same devices, by name, as soon as they are back; it never falls back to
-another device.
+another device. If several devices share the name and their number has
+changed, it cannot tell which is which and stays down until the device is
+chosen again (Settings, or a restart).
 
 Settings that need the link engine rebuilt (`MYCALL`, `FAMILY`, `MAXMODE`,
 `CWID`, `HARQ`, encryption, features) are accepted at once and take effect
 when nothing is owed to the air: immediately on an idle modem, otherwise
 when the session, CQ or broadcast in progress has ended. A `CONNECT` given
-meanwhile is placed once they are in force; `CQ`, `BEACON` and
+meanwhile is placed once they are in force, or dropped with
+`EVT:CONNECT_DROPPED <call>` if another station's call is answered first; `CQ`, `BEACON` and
 `BCAST` answer `ERROR:STATE` until then. Data already submitted on the
 data port is kept.
 
@@ -306,6 +310,9 @@ better than losing the modem. A refused key or release is retried four
 times a second; a release that keeps failing keeps `PTT` shown as on,
 because the rig may still be transmitting.
 
+A TCP PTT server must treat a closed connection as `UNKEY`: it is all it
+hears of a modem that crashed or was killed.
+
 Every address a TCP server name resolves to is tried (`localhost` is often
 `::1` before `127.0.0.1`), and a server that restarted is reconnected
 before the next `KEY`.
@@ -324,6 +331,8 @@ release. A TX watchdog
 `tx_watchdog_s` (default 120 s), discards the staged audio, and emits
 `EVT:TX_WATCHDOG`. It is a safety net against a wedged modem holding a
 transmitter down, so it is deliberately far above any legitimate burst.
+Bursts that follow each other without a pause (a long `BCAST`, broadcast
+voice) release the key for a moment after every 30 s.
 
 ### TX Drive Calibration
 

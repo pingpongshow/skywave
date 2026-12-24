@@ -1,6 +1,8 @@
 // Skywave process entry: CLI, wiring, headless loop (ARCHITECTURE.md).
 #include <algorithm>
 #include <chrono>
+#include <unistd.h>
+
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -26,7 +28,14 @@
 namespace {
 
 volatile std::sig_atomic_t g_stop = 0;
-void onSignal(int) { g_stop = 1; }
+volatile std::sig_atomic_t g_unkeyed = 0;  // PTT released on the way out
+// The first signal asks for a clean exit. If that hangs (a sound driver
+// that never returns), the next one ends the process - once the rig has
+// been released, or at the third in any case.
+void onSignal(int) {
+  if (g_stop && (g_unkeyed || g_stop > 1)) _exit(1);
+  g_stop = g_stop + 1;
+}
 
 void printHelp() {
   std::printf(
@@ -132,6 +141,8 @@ int selectedDevice(const std::string& name, int index,
 }  // namespace
 
 int main(int argc, char** argv) {
+  // A dead `| tee log` must not end the modem at its next log line, keyed.
+  std::signal(SIGPIPE, SIG_IGN);
   skw::Config cfg;
   // The configuration exactly as LOADED from the INI (before CLI
   // overrides): the base of the exit-time three-way merge.
@@ -195,14 +206,17 @@ int main(int argc, char** argv) {
   skw::SampleRing txRing(skw::kFsAudio);
 
   const bool fileMode = !pre.replayPath.empty() || !pre.recordPath.empty();
+  skw::AudioConfig startAudio;
+  startAudio.inputDevice = cfg.inputDevice;
+  startAudio.outputDevice = cfg.outputDevice;
+  startAudio.inputName = cfg.inputDeviceName;
+  startAudio.outputName = cfg.outputDeviceName;
+  startAudio.inputGainDb = cfg.inputGainDb;
+  startAudio.rxTap = guiTapPtr;
   auto audio = fileMode
                    ? skw::makeFileBackend(pre.replayPath, pre.recordPath,
                                           rxRing, txRing)
-                   : skw::makeDeviceBackend(
-                         {cfg.inputDevice, cfg.outputDevice,
-                          cfg.inputDeviceName, cfg.outputDeviceName,
-                          cfg.inputGainDb, guiTapPtr},
-                         rxRing, txRing);
+                   : skw::makeDeviceBackend(startAudio, rxRing, txRing);
   if (!audio->start()) return 1;
 
   skw::SteadyClock clock;
@@ -217,7 +231,9 @@ int main(int argc, char** argv) {
   std::signal(SIGTERM, onSignal);
   // Terminal closed / SSH session gone: a clean exit like the others, or
   // the rig is left to whatever the serial driver does with a dead process.
-  std::signal(SIGHUP, onSignal);
+  // (Under nohup it is ignored, and stays so.)
+  if (std::signal(SIGHUP, onSignal) == SIG_IGN) std::signal(SIGHUP, SIG_IGN);
+  std::signal(SIGQUIT, onSignal);
 
   if (fileMode) {
     // File mode runs the worker inline, faster than real time, until the
@@ -294,9 +310,7 @@ int main(int argc, char** argv) {
     // soon as they are back - never the system default, which is the
     // speakers.
     using Clk = std::chrono::steady_clock;
-    skw::AudioConfig audioCfg{cfg.inputDevice, cfg.outputDevice,
-                              audio->inputName(), audio->outputName(),
-                              cfg.inputGainDb, guiTapPtr};
+    skw::AudioConfig audioCfg = audio->reopenConfig();
     bool audioDown = false;
     Clk::time_point audioRetryAt{};
     int audioRetrySec = 2;
@@ -308,12 +322,11 @@ int main(int argc, char** argv) {
     };
     // (Re)open the stream; PortAudio rebuilds its device list on the way.
     auto openAudio = [&](const skw::AudioConfig& want) {
+      worker.setAudioLost(true);  // nothing is keyed into the gap
       audio->stop();
       audio = skw::makeDeviceBackend(want, rxRing, txRing);
       if (!audio->start()) return false;
-      audioCfg = want;
-      audioCfg.inputName = audio->inputName();
-      audioCfg.outputName = audio->outputName();
+      audioCfg = audio->reopenConfig();
       worker.setOutputLatencySec(audio->outputLatencySec());
       audioDown = false;
       worker.setAudioLost(false);
@@ -433,7 +446,9 @@ int main(int argc, char** argv) {
         // new one refuses to start. The worker keeps running - the
         // rings just pause while the stream is down.
         if (auto req = gui->takeAudioRequest()) {
-          if (worker.telemetry().ptt) {
+          // (Not .ptt: a release that keeps failing holds that on, and the
+          // unplugged radio behind it is what Rescan is for.)
+          if (worker.telemetry().txActive) {
             gui->noteAudio("FAILED: transmitting - try again when it ends");
           } else if (req->rescan) {
             // PortAudio only looks for devices when it starts, so a new
@@ -443,11 +458,18 @@ int main(int argc, char** argv) {
             showDevices();
             gui->noteAudio(ok ? "OK: device list refreshed"
                               : "FAILED: the devices in use are gone "
-                                "- audio is DOWN");
+                                "or no longer unique - audio is DOWN, "
+                                "choose them again");
           } else {
             const skw::AudioConfig before = audioCfg;
-            if (openAudio({req->inDev, req->outDev, req->inName, req->outName,
-                           cfg.inputGainDb, guiTapPtr})) {
+            skw::AudioConfig want;
+            want.inputDevice = req->inDev;
+            want.outputDevice = req->outDev;
+            want.inputName = req->inName;
+            want.outputName = req->outName;
+            want.inputGainDb = cfg.inputGainDb;
+            want.rxTap = guiTapPtr;
+            if (openAudio(want)) {
               // Persists via --config save, BY NAME: the index is only
               // valid until the next device comes or goes. "System
               // default" stays a choice of its own.
@@ -479,8 +501,8 @@ int main(int argc, char** argv) {
 #endif
     worker.stop();
   }
+  g_unkeyed = 1;
 
-  audio->stop();
   auto t = worker.telemetry();
   SKW_INFO("shutdown: rx=%llu tx=%llu samples, rx overrun=%llu samples",
            (unsigned long long)t.rxSamplesTotal,
@@ -515,5 +537,7 @@ int main(int argc, char** argv) {
       SKW_WARN("config: cannot write %s", pre.configPath.c_str());
     }
   }
+  // Last: closing a sound device that is gone can hang.
+  audio->stop();
   return 0;
 }

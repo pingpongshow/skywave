@@ -739,7 +739,8 @@ class LinkEngine {
   // Deterministic hash over time, both callsigns and a counter: the
   // entropy behind session ids and resume tokens.
   uint64_t sessionHash(double now, uint64_t salt);
-  void discardPausedPipeline();  // clean start: paused state is dead
+  void discardPausedPipeline();
+  void noteDiscard(size_t lost, const std::string& peer);  // clean start: paused state is dead
   ResumeCtx resumeCtx_;
   bool pausedForResume_ = false;  // pipeline held across a broken link
   // Whose data the pipeline holds: the peer of the last session that came
@@ -779,6 +780,7 @@ class LinkEngine {
   uint16_t voiceTxSeq_ = 0;
   // The session is over (or ending): voice goes with it, silently - there
   // is no peer left to send VOICE_CLOSE to.
+  void dropBroadcastVoice();
   void dropSessionVoice(double now);
   // Broadcast voice: TX side (open/talking, mode, own sequence) and RX
   // side (the sender tag locked onto and when it was last heard).

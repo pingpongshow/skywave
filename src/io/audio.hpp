@@ -40,10 +40,12 @@ class AudioBackend {
   // False once the transport has stopped moving samples (device unplugged,
   // driver stalled, never started). Poll from one thread. File: true.
   virtual bool alive() { return true; }
-  // Names of the devices start() opened, for reopening the SAME ones after
-  // a loss - never whatever the system default has become since.
+  // Names of the devices start() opened.
   virtual std::string inputName() const { return {}; }
   virtual std::string outputName() const { return {}; }
+  // What reopens those SAME devices after a loss - never whatever the
+  // system default, or a similar name, has become since.
+  virtual struct AudioConfig reopenConfig() const;
 };
 
 struct AudioConfig {
@@ -56,6 +58,13 @@ struct AudioConfig {
   // now at that index is called something else.
   std::string inputName;
   std::string outputName;
+  // For reopening: the names must match exactly, and `Count` devices must
+  // carry them (0: any number), of which the `Nth` is the one. With two
+  // identical USB codecs and one unplugged there is no telling which is
+  // left, and the wrong one is another radio.
+  bool exactNames = false;
+  int inputCount = 0, inputNth = 0;
+  int outputCount = 0, outputNth = 0;
   double inputGainDb = 0.0;
   // (No output gain here: the worker applies output_gain_db, once, so
   // --record WAVs carry the level the radio gets.)
@@ -64,6 +73,12 @@ struct AudioConfig {
   // busy decoding. Written from the audio callback; excess is dropped.
   SampleRing* rxTap = nullptr;
 };
+
+inline AudioConfig AudioBackend::reopenConfig() const { return {}; }
+
+// Position in `names` of the device to reopen (see AudioConfig), or -1.
+int pickSameDevice(const std::vector<std::string>& names,
+                   const std::string& name, int count, int nth);
 
 // Current PortAudio index of the device called `name` that has input
 // (input=true) or output channels: exact name first, then the first name

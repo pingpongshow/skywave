@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <thread>
 
 #include "core/constants.hpp"
 #include "core/log.hpp"
@@ -46,7 +47,10 @@ class DeviceBackend final : public AudioBackend {
     // A missing named device is an error, never a silent fallback - the
     // default output is the speakers, not the radio.
     if (!cfg_.inputName.empty()) {
-      inP.device = resolveNamed(cfg_.inputDevice, cfg_.inputName, true);
+      inP.device = cfg_.exactNames && cfg_.inputCount > 0
+                       ? sameDevice(cfg_.inputName, cfg_.inputCount,
+                                    cfg_.inputNth, true)
+                       : resolveNamed(cfg_.inputDevice, cfg_.inputName, true);
       if (inP.device < 0) {
         SKW_ERROR("audio: input device '%s' not found",
                   cfg_.inputName.c_str());
@@ -54,7 +58,11 @@ class DeviceBackend final : public AudioBackend {
       }
     }
     if (!cfg_.outputName.empty()) {
-      outP.device = resolveNamed(cfg_.outputDevice, cfg_.outputName, false);
+      outP.device =
+          cfg_.exactNames && cfg_.outputCount > 0
+              ? sameDevice(cfg_.outputName, cfg_.outputCount, cfg_.outputNth,
+                           false)
+              : resolveNamed(cfg_.outputDevice, cfg_.outputName, false);
       if (outP.device < 0) {
         SKW_ERROR("audio: output device '%s' not found",
                   cfg_.outputName.c_str());
@@ -101,9 +109,28 @@ class DeviceBackend final : public AudioBackend {
     }
     inName_ = inInfo->name ? inInfo->name : "";
     outName_ = outInfo->name ? outInfo->name : "";
+    reopen_ = cfg_;
+    reopen_.exactNames = true;
+    reopen_.inputDevice = inP.device;
+    reopen_.outputDevice = outP.device;
+    reopen_.inputName = inName_;
+    reopen_.outputName = outName_;
+    countSame(inP.device, inName_, true, reopen_.inputCount, reopen_.inputNth);
+    countSame(outP.device, outName_, false, reopen_.outputCount,
+              reopen_.outputNth);
     beatsSeen_ = beats_.load(std::memory_order_relaxed);
-    // Some devices take a few seconds to deliver the first callback.
-    beatAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    // Running means calling back. Some devices take a few seconds to start:
+    // until then a burst would only key a dead carrier.
+    const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (beats_.load(std::memory_order_relaxed) == beatsSeen_) {
+      if (std::chrono::steady_clock::now() > giveUp) {
+        SKW_ERROR("audio: '%s' / '%s' opened but delivers no audio",
+                  inName_.c_str(), outName_.c_str());
+        return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    beatAt_ = std::chrono::steady_clock::now();
     if (const PaStreamInfo* si = Pa_GetStreamInfo(stream_)) {
       outLatencySec_ = si->outputLatency;
     }
@@ -147,10 +174,39 @@ class DeviceBackend final : public AudioBackend {
   }
   std::string inputName() const override { return inName_; }
   std::string outputName() const override { return outName_; }
+  AudioConfig reopenConfig() const override { return reopen_; }
 
  private:
   static constexpr int kDeadAfterMs = 1500;
 
+  static std::vector<int> usable(bool input, std::vector<std::string>& names) {
+    std::vector<int> idx;
+    for (int i = 0; i < Pa_GetDeviceCount(); ++i) {
+      const PaDeviceInfo* d = Pa_GetDeviceInfo(i);
+      if (!d || (input ? d->maxInputChannels : d->maxOutputChannels) <= 0) continue;
+      idx.push_back(i);
+      names.push_back(d->name ? d->name : "");
+    }
+    return idx;
+  }
+  static int sameDevice(const std::string& name, int count, int nth,
+                        bool input) {
+    std::vector<std::string> names;
+    const auto idx = usable(input, names);
+    const int at = pickSameDevice(names, name, count, nth);
+    return at < 0 ? -1 : idx[size_t(at)];
+  }
+  static void countSame(int device, const std::string& name, bool input,
+                        int& count, int& nth) {
+    std::vector<std::string> names;
+    const auto idx = usable(input, names);
+    count = nth = 0;
+    for (size_t i = 0; i < idx.size(); ++i) {
+      if (names[i] != name) continue;
+      if (idx[i] == device) nth = count;
+      ++count;
+    }
+  }
   static int resolveNamed(int index, const std::string& name, bool input) {
     if (index >= 0 && index < Pa_GetDeviceCount()) {
       const PaDeviceInfo* d = Pa_GetDeviceInfo(index);
@@ -198,6 +254,7 @@ class DeviceBackend final : public AudioBackend {
   PaStream* stream_ = nullptr;
   bool paUp_ = false;
   std::string inName_, outName_;
+  AudioConfig reopen_;
   std::atomic<uint32_t> beats_{0};  // callbacks run
   uint32_t beatsSeen_ = 0;          // alive()'s last look at beats_
   std::chrono::steady_clock::time_point beatAt_{};
@@ -284,6 +341,16 @@ std::vector<AudioDeviceInfo> listAudioDevices() {
   }
   Pa_Terminate();
   return out;
+}
+
+int pickSameDevice(const std::vector<std::string>& names,
+                   const std::string& name, int count, int nth) {
+  std::vector<int> same;
+  for (size_t i = 0; i < names.size(); ++i) {
+    if (names[i] == name) same.push_back(int(i));
+  }
+  if (int(same.size()) != count || nth < 0 || nth >= count) return -1;
+  return same[size_t(nth)];
 }
 
 int findAudioDevice(const std::string& name, bool input) {

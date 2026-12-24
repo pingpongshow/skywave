@@ -100,7 +100,7 @@ void VoiceFsm::rxPttReq(double now, bool weWinTie) {
     case VoiceState::Open:
       state_ = VoiceState::Receiving;
       holdUntil_ = now + cfg_.grantHoldSec;
-      deadline_ = holdUntil_;
+      deadline_ = std::min(now + cfg_.firstVoiceSec, holdUntil_);
       emit(VoiceAction::SendPttGrant);
       break;
     case VoiceState::Receiving:
@@ -110,7 +110,7 @@ void VoiceFsm::rxPttReq(double now, bool weWinTie) {
       // restart the spurt rather than leave both sides waiting out the
       // hold cap.
       holdUntil_ = now + cfg_.grantHoldSec;
-      deadline_ = holdUntil_;
+      deadline_ = std::min(now + cfg_.firstVoiceSec, holdUntil_);
       emit(VoiceAction::SendPttGrant);
       break;
     case VoiceState::Requesting:
@@ -121,7 +121,7 @@ void VoiceFsm::rxPttReq(double now, bool weWinTie) {
       } else {
         state_ = VoiceState::Receiving;
         holdUntil_ = now + cfg_.grantHoldSec;
-        deadline_ = holdUntil_;
+        deadline_ = std::min(now + cfg_.firstVoiceSec, holdUntil_);
         emit(VoiceAction::SendPttGrant);
       }
       break;
@@ -194,6 +194,8 @@ void VoiceFsm::tick(double now) {
       deadline_ = 0.0;
       if (wasTalking) emit(VoiceAction::SendPttEnd);
       emit(VoiceAction::IndicateStopped);
+      // The operator has been holding PTT all along: ask now.
+      if (!wasTalking && pttWanted_) cmdPttOn(now);
       break;
     }
     default:

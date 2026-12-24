@@ -458,4 +458,136 @@ TEST_CASE(lost_resume_ack_is_repeated) {
   CHECK(p.a.sessionResumed());
 }
 
+namespace {
+size_t discarded(LinkEngine& e) {
+  size_t n = 0;
+  for (const auto& ev : e.takeEvents()) {
+    if (ev.rfind("EVT:STREAM_DISCARD ", 0) == 0) n += std::stoul(ev.substr(19));
+  }
+  return n;
+}
+void failCall(Pair& p) {
+  for (int i = 0; i < 6000 && p.a.state() != FsmState::Idle; ++i) {
+    p.step(true, true);
+    p.now += 0.5;
+  }
+}
+}  // namespace
+
+// A session without RESUME replaces the ARQ state an earlier session's
+// token stands for. Accepting that token afterwards joined two sequence
+// spaces: both ends "resumed", and nothing was ever delivered again.
+TEST_CASE(token_dies_with_the_sequence_space_it_names) {
+  Pair p(25.0, 9800);
+  CHECK(p.connect());
+  const auto blob = randomBytes(12 * 1024, 36);
+  p.a.sendData(blob);
+  std::vector<uint8_t> got;
+  p.pump(got, 2 * 1024, 2000);
+  CHECK(p.blackout());
+  auto late = p.b.takeReceivedData();
+  got.insert(got.end(), late.begin(), late.end());
+  auto other = Pair::mk("N0XYZ");
+  other.policy.caps = kCapZstd;
+  LinkEngine kept = std::exchange(p.a, LinkEngine(std::move(other)));
+  connectBoth(p, "K6XYZ");
+  p.a.sendData(randomBytes(300, 37));
+  for (int i = 0; i < 200; ++i) p.step();
+  CHECK(!p.b.hasResumeContext());
+  CHECK(p.blackout());
+  (void)p.b.takeReceivedData();
+  p.a = std::move(kept);
+  connectBoth(p, "K6XYZ");
+  CHECK(!p.b.sessionResumed());
+  // At least once (a fresh session), up to the last byte.
+  auto complete = [&] {
+    return got.size() >= blob.size() &&
+           std::equal(blob.end() - 512, blob.end(), got.end() - 512);
+  };
+  for (int i = 0; i < 60 && !complete(); ++i) p.pump(got, got.size() + 1, 200);
+  CHECK(complete());
+}
+
+// Unsent data is never dropped without EVT:STREAM_DISCARD.
+TEST_CASE(dropped_data_is_always_reported) {
+  Pair p(25.0, 9900);
+  p.a.sendData(randomBytes(3000, 38));
+  p.a.connectTo("K6XYZ", p.now);
+  failCall(p);
+  CHECK_EQ(p.a.txBacklog(), size_t(0));
+  CHECK(discarded(p.a) >= 3000);
+
+  // Held for the station being called while another is paused.
+  CHECK(p.connect());
+  p.a.sendData(randomBytes(20000, 39));
+  std::vector<uint8_t> got;
+  p.pump(got, 1024, 2000);
+  CHECK(p.blackout());
+  (void)p.a.takeEvents();
+  const size_t before = p.a.txBacklog();
+  CHECK(before > 0);
+  p.a.connectTo("N0XYZ", p.now);
+  p.a.sendData(randomBytes(700, 40));
+  failCall(p);
+  CHECK_EQ(p.a.txBacklog(), before);
+  CHECK_EQ(discarded(p.a), size_t(700));
+
+  // An encrypted session never resumes.
+  Pair q(25.0, 9950, true);
+  CHECK(q.connect());
+  q.a.sendData(randomBytes(20000, 41));
+  got.clear();
+  q.pump(got, 1024, 2000);
+  (void)q.a.takeEvents();
+  CHECK(q.blackout());
+  CHECK_EQ(q.a.txBacklog(), size_t(0));
+  CHECK(discarded(q.a) > 0);
+}
+
+// Paused data outlives an unanswered call even without a token to resume
+// by: after a settings change (new engine), or once the peer has refused it.
+TEST_CASE(unanswered_call_keeps_paused_data_without_a_token) {
+  for (const bool restartedPeer : {false, true}) {
+    Pair p(25.0, restartedPeer ? 9970 : 9980);
+    CHECK(p.connect());
+    const auto blob = randomBytes(20 * 1024, 42);
+    p.a.sendData(blob);
+    std::vector<uint8_t> got;
+    p.pump(got, 1024, 2000);
+    CHECK(p.blackout());
+    if (restartedPeer) {
+      p.b = LinkEngine(Pair::mk("K6XYZ"));
+      p.a.connectTo("K6XYZ", p.now);
+      bool refused = false;
+      for (int i = 0; i < 400 && !refused; ++i) {
+        p.step();
+        for (const auto& e : p.a.takeEvents()) {
+          refused |= e.rfind("EVT:STREAM_REPLAY ", 0) == 0;
+        }
+      }
+      CHECK(refused);  // ResumeInvalid; the clean START is on its way
+    } else {
+      auto keep = p.a.takeTxCarryover();
+      p.a = LinkEngine(Pair::mk("W1AW"));
+      p.a.adoptTxCarryover(std::move(keep));
+      p.a.connectTo("K6XYZ", p.now);
+    }
+    const size_t backlog = p.a.txBacklog();
+    CHECK(backlog > 0);
+    failCall(p);
+    CHECK_EQ(p.a.txBacklog(), backlog);
+    CHECK_EQ(discarded(p.a), size_t(0));
+    p.b = LinkEngine(Pair::mk("K6XYZ"));
+    connectBoth(p, "K6XYZ");
+    got.clear();
+    auto complete = [&] {
+      return got.size() >= 1024 &&
+             std::equal(blob.end() - 512, blob.end(), got.end() - 512);
+    };
+    for (int i = 0; i < 60 && !complete(); ++i) p.pump(got, got.size() + 1, 200);
+    CHECK(got.size() >= 1024 && got.size() <= blob.size() &&
+          std::equal(got.begin(), got.end(), blob.end() - long(got.size())));
+  }
+}
+
 SKYTEST_MAIN

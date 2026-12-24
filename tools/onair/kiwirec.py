@@ -224,6 +224,7 @@ def main():
     start = None
     last_keepalive = 0.0
     smeter = []
+    dropped = None
     try:
         while True:
             op, data = ws.recv()
@@ -285,6 +286,14 @@ def main():
                 last_keepalive = now
     except KeyboardInterrupt:
         pass
+    except OSError as e:
+        # The receiver hung up (time limit, restart): what was recorded is
+        # still good, and useless without its .rate file.
+        if not frames:
+            raise
+        dropped = str(e) or type(e).__name__
+        print(f"kiwirec: receiver closed the connection early: {dropped}",
+              file=sys.stderr)
     finally:
         ws.close()
         if wav is not None:
@@ -303,7 +312,7 @@ def main():
           f"in {elapsed:.1f} s wall), true sample rate {sr:.4f} Hz -> "
           f"score with --rate {sr:.4f}; S-meter median "
           f"{sm[len(sm) // 2] if sm else float('nan'):.1f} dBm")
-    return 0
+    return 1 if dropped else 0
 
 
 if __name__ == "__main__":

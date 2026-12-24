@@ -51,6 +51,10 @@ struct VoiceFsmConfig {
   // exceed the longest unit's speech (255 x 40 ms = 10.2 s). Armed only
   // once rxVoiceActivity() has been seen in the spurt.
   double rxIdleSec = 20.0;
+  // ...and until then this: a grant that nobody uses (the peer let go, and
+  // its PTT_END and our grant collided). Covers a lost grant's re-request,
+  // the longest first unit and its air time.
+  double firstVoiceSec = 40.0;
   int openAttempts = 3;
 };
 

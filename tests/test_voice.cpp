@@ -886,6 +886,43 @@ TEST_CASE(voice_withdrawn_request_releases_the_peer) {
   CHECK(a.state() == VoiceState::Open);
   b.rxPttEnd(4.0);
   CHECK(b.state() == VoiceState::Open);
+
+  // Both lost (the END and the grant collided): B frees itself long before
+  // the hold cap, and its operator, holding PTT meanwhile, gets the channel.
+  b.rxPttReq(10.0, false);
+  (void)drain(b);
+  b.cmdPttOn(12.0);
+  b.tick(45.0);
+  CHECK(b.state() == VoiceState::Receiving);
+  b.tick(51.0);
+  CHECK(b.state() == VoiceState::Requesting);
+  CHECK_EQ(int(count(drain(b), VoiceAction::SendPttReq)), 1);
+}
+
+// Broadcast voice left open took the session's microphone: BCAST_VOICE is
+// cleartext, so an encrypted contact was sent in the clear. ABORT did not
+// end it either.
+TEST_CASE(voice_broadcast_ends_when_a_session_comes_up) {
+  VoicePair p;
+  CHECK(p.b.openBroadcastVoice(std::nullopt, 9, p.now));
+  CHECK(p.connect());
+  CHECK(!p.b.broadcastVoiceOpen());
+  CHECK(!p.b.setVoicePtt(true, p.now));
+  bool closed = false;
+  for (const auto& e : p.b.takeEvents()) closed |= e == "EVT:VOICE CLOSED";
+  CHECK(closed);
+
+  VoicePair q;
+  CHECK(q.a.openBroadcastVoice(std::nullopt, 9, q.now));
+  CHECK(q.a.setVoicePtt(true, q.now));
+  q.a.pushVoicePcm(testSpeech(6.0));
+  CHECK(q.a.tick(q.now).has_value());
+  q.a.abortSession(q.now);
+  CHECK(q.a.voiceState() == VoiceState::Closed);
+  q.a.pushVoicePcm(testSpeech(6.0));
+  for (int i = 0; i < 40; ++i) {
+    CHECK(!q.a.tick(q.now += 0.5).has_value());
+  }
 }
 
 // Less than the 240 ms priming depth - a short word, or the last piece of

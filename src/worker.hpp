@@ -63,7 +63,8 @@ struct Telemetry {
   float txLevelDbfs = -120.0f;
   float noiseFloorDbfs = -120.0f;
   bool busy = false;
-  bool ptt = false;
+  bool ptt = false;       // keyed, or a release still failing
+  bool txActive = false;  // a burst is on air or staged
   uint8_t mode = 4;
 
   // --- instrument taps -------------------------------------------------

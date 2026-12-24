@@ -31,6 +31,11 @@ constexpr double kPttUnkeyRetrySec = 0.25;
 // Samples waiting this long in the TX ring with none taken: the sound
 // device is gone (a callback period is a few milliseconds).
 constexpr double kTxSinkDeadSec = 1.0;
+// Back-to-back bursts (a long broadcast, broadcast voice) keep the key down
+// between them. After this long the key is let go before the next one, so
+// that burst after burst never adds up to a tripped watchdog: the longest
+// single frame (~85 s) still fits under the 120 s default.
+constexpr double kMaxKeyRunSec = 30.0;
 
 // RX capture-window retry ladder (baseband seconds after the detected
 // preamble start): the frame length is unknown until the self-describing
@@ -341,6 +346,14 @@ void ModemWorker::pttAssertLocked() {
              ptt_->lastError().c_str());
   }
   pttKeyFailed_ = true;
+  // The driver is gone, and a release it still owes cannot be told from
+  // this end. The burst goes out unkeyed, timed from its own start: timed
+  // from the lost one, every later burst was cut at its first sample.
+  if (pttRigKeyed_) {
+    pttRigKeyed_ = false;
+    pttKeyedAt_ = nowSec();
+    txWatchdogTripped_ = false;
+  }
 }
 
 void ModemWorker::pttUnkeyLocked() {
@@ -611,6 +624,18 @@ void ModemWorker::start() {
 void ModemWorker::stop() {
   if (!running_.exchange(false)) return;
   if (thread_.joinable()) thread_.join();
+  // Unkey now. What follows on the way out (closing the sound device above
+  // all) can hang, and nothing else releases the rig until the destructor.
+  std::lock_guard lock(modemMutex_);
+  cutTxLocked();
+  pttUnkeyLocked();
+  for (int i = 0; i < 4 && pttUnkeyPending_; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    pttUnkeyLocked();
+  }
+  if (pttUnkeyPending_) {
+    SKW_ERROR("ptt: exiting without a confirmed release: CHECK THE RADIO");
+  }
 }
 
 Config ModemWorker::config() const {
@@ -1153,8 +1178,12 @@ void ModemWorker::pumpTxLocked(double now) {
   if (txPendingOff_ >= txPending_.size()) {
     txPending_.clear();
     txPendingOff_ = 0;
-    std::optional<std::vector<cfloat>> burst = engine_->tick(now);
-    if (!burst && txTestUntil_ > now &&
+    const bool breathe =
+        pttKeyed_ && now - pttKeyedAt_ >
+                         std::min(kMaxKeyRunSec, cfg_.txWatchdogSec / 4.0);
+    std::optional<std::vector<cfloat>> burst;
+    if (!breathe) burst = engine_->tick(now);
+    if (!burst && !breathe && txTestUntil_ > now &&
         engine_->state() == FsmState::Idle) {
       // TXTEST: representative OFDM calibration frame (M8, MEDIUM CP).
       std::vector<uint8_t> dummy(200);
@@ -1466,6 +1495,7 @@ size_t ModemWorker::processChunk() {
     }
   }
   working_.mode = uint8_t(engine_->sessionMode());
+  working_.txActive = pttKeyed_ || txPendingOff_ < txPending_.size();
   publishTelemetry();
   return std::min(availBefore, kChunkSamples) +
          (txPendingOff_ < txPending_.size() ? 1 : 0);
@@ -1481,6 +1511,17 @@ void ModemWorker::applyDeferredLocked(double now) {
   if (engineRebuildPending_ && rebuildSafeLocked()) {
     SKW_INFO("worker: applying deferred settings");
     rebuildEngine();
+  }
+  if (!pendingCall_.empty() && engine_->state() != FsmState::Idle) {
+    // Somebody else's call came in first. Kept, ours would be placed when
+    // that session ends, minutes later and unasked.
+    SKW_WARN("connect to %s dropped: another session came first",
+             pendingCall_.c_str());
+    {
+      std::lock_guard lock(bridgeMutex_);
+      notes_.push_back("EVT:CONNECT_DROPPED " + pendingCall_);
+    }
+    pendingCall_.clear();
   }
   if (!pendingCall_.empty() && !engineRebuildPending_) {
     if (engine_->state() == FsmState::Idle && !txBlockedLocked()) {
@@ -1582,11 +1623,9 @@ bool ModemWorker::connectTo(const std::string& call) {
 
 bool ModemWorker::disconnect() {
   std::lock_guard lock(modemMutex_);
-  if (!pendingCall_.empty()) {
-    pendingCall_.clear();
-    return true;
-  }
-  if (engine_->state() == FsmState::Idle) return false;
+  const bool waiting = !pendingCall_.empty();
+  pendingCall_.clear();
+  if (engine_->state() == FsmState::Idle) return waiting;
   engine_->disconnect(nowSec());
   return true;
 }
@@ -1600,6 +1639,8 @@ void ModemWorker::abortSession() {
   // follows by the normal release path.
   txTestUntil_ = 0.0;
   cutTxLocked();
+  std::lock_guard bridge(bridgeMutex_);
+  voiceIn_.clear();
 }
 
 void ModemWorker::setListen(bool on) {

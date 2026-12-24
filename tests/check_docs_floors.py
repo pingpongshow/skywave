@@ -7,10 +7,10 @@ and it needs to be: three NARROW entries had drifted from
 core/constants.hpp without anything noticing, because a stale number in
 a markdown table looks exactly like a fresh one.
 
-This checks the AWGN table only (kFloors, M4-M13, all four families).
-The CSS deep tier and the fading tables are documented as measurement
-records with prose around each entry, so they are not machine-checkable
-the same way.
+This checks the AWGN floors (kFloors, M0-M13, all four families; M0-M3
+have one table of their own under "CSS Deep Tier"). The fading tables are
+documented as measurement records with prose around each entry, so they
+are not machine-checkable the same way.
 
 Exit 0 on match, 1 on mismatch, 77 (ctest SKIP) if either file cannot be
 parsed - a parse failure means this script needs updating, and it should
@@ -64,7 +64,7 @@ def parse_constants():
             die_skip(f"{family}: expected 15 floor entries, found {len(vals)}")
         out[family] = {
             mode: float(vals[mode])
-            for mode in range(FIRST_OFDM_MODE, LAST_OFDM_MODE + 1)
+            for mode in range(LAST_OFDM_MODE + 1)
         }
     return out
 
@@ -97,6 +97,15 @@ def parse_waveform():
                 die_skip(f"{family} M{mode}: cannot parse floor {m.group(2)!r}")
         if not modes:
             die_skip(f"{family}: no floor rows parsed under {heading!r}")
+        # The CSS rungs: | WIDE | M0 | M1 | M2 | M3 |
+        css = re.search(
+            r"^\| Family \| `M0`[^\n]*\n\|[-| :]+\|\n((?:\|[^\n]*\n)+)", text, re.M)
+        row = css and re.search(rf"^\|\s*{family}\s*\|(.*)\|", css.group(1), re.M)
+        nums = re.findall(r"[+-]?\d+(?:\.\d+)?",
+                          row.group(1).replace("−", "-")) if row else []
+        if len(nums) != FIRST_OFDM_MODE:
+            die_skip(f"{family}: cannot parse the M0-M3 floors")
+        modes.update((m, float(v)) for m, v in enumerate(nums))
         out[family] = modes
     return out
 
@@ -106,7 +115,7 @@ def main():
     docs = parse_waveform()
     bad = []
     for family, _ in FAMILIES:
-        for mode in range(FIRST_OFDM_MODE, LAST_OFDM_MODE + 1):
+        for mode in range(LAST_OFDM_MODE + 1):
             want = code[family][mode]
             if mode not in docs[family]:
                 bad.append(f"{family} M{mode}: missing from WAVEFORM.md "
@@ -126,7 +135,7 @@ def main():
         print("if you changed WAVEFORM.md, the code is what actually ships.")
         return 1
 
-    n = len(FAMILIES) * (LAST_OFDM_MODE - FIRST_OFDM_MODE + 1)
+    n = len(FAMILIES) * (LAST_OFDM_MODE + 1)
     print(f"check_docs_floors: PASS - {n} published floors match kFloors")
     return 0
 

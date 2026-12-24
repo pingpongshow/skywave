@@ -674,18 +674,20 @@ void LinkEngine::replayPipelineForFreshPeer() {
     events_.push_back("EVT:STREAM_REPLAY " + std::to_string(replayed));
   }
   protoRx_.abortMessage();
-  pausedForResume_ = false;
+  // Still paused, still this peer's: only a session that comes up ends that.
+}
+
+// Data for a station that is no longer the peer is never delivered to
+// another one, and never dropped without a word.
+void LinkEngine::noteDiscard(size_t lost, const std::string& peer) {
+  if (lost == 0) return;
+  SKW_WARN("discarding ~%zu unsent bytes queued for %s", lost, peer.c_str());
+  events_.push_back("EVT:STREAM_DISCARD " + std::to_string(lost));
 }
 
 void LinkEngine::discardPausedPipeline() {
-  const size_t lost = protoTx_.unconfirmedBytes() + protoTx_.backlogBytes();
-  if (pausedForResume_ && lost > 0) {
-    // Data for a station that is no longer the peer: never delivered to
-    // another one, and never dropped without a word.
-    SKW_WARN("discarding ~%zu unsent bytes queued for %s", lost,
-             pipelinePeer_.c_str());
-    events_.push_back("EVT:STREAM_DISCARD " + std::to_string(lost));
-  }
+  noteDiscard(protoTx_.unconfirmedBytes() + protoTx_.backlogBytes(),
+              pausedForResume_ ? pipelinePeer_ : remoteCall_);
   protoTx_.reset();
   protoRx_.abortMessage();
   pausedForResume_ = false;
@@ -707,6 +709,12 @@ void LinkEngine::sendBeacon(double snrFloorDb) {
 
 void LinkEngine::abortSession(double now) {
   resumeCtx_.valid = false;  // ABORT is operator intent: no resume
+#ifdef SKW_HAVE_VOICE
+  dropBroadcastVoice();  // at once: no tail
+#endif
+  if (fsm_.state() != FsmState::Idle && pausedForResume_) {
+    discardPausedPipeline();
+  }
   fsm_.cmdAbort(now);
   drainFsmActions(now);
   // Nothing already queued (a CALL retry, the rest of a broadcast) may go
@@ -855,6 +863,21 @@ void LinkEngine::closeVoice(double now) {
   voiceDec_.reset();
   voiceEnc_.reset();
   haveVoiceRxSeq_ = false;
+}
+
+// Without the tail: the channel is no longer ours to broadcast on.
+void LinkEngine::dropBroadcastVoice() {
+  if (!bvOpen_) return;
+  if (bvTalking_) events_.push_back("EVT:VOICE STOPPED");
+  bvOpen_ = false;
+  bvTalking_ = false;
+  voiceEnc_.reset();
+  outQueue_.erase(std::remove_if(outQueue_.begin(), outQueue_.end(),
+                                 [](const OutFrame& f) {
+                                   return f.env.type == LinkType::BcastVoice;
+                                 }),
+                  outQueue_.end());
+  events_.push_back("EVT:VOICE CLOSED");
 }
 
 void LinkEngine::dropSessionVoice(double now) {
@@ -1158,6 +1181,7 @@ bool LinkEngine::rotateKeys(double now) {
 // next re-announcement.
 void LinkEngine::completeRotation(double now) {
   crypto_.setEpoch(pendingEpoch_);
+  harq_.clear();  // what is repeated now is another codeword
   pendingEpoch_ = 0;
   keyUpdateSentAt_ = -1.0;
   epochRotateAt_ = now;
@@ -1639,6 +1663,17 @@ void LinkEngine::drainFsmActions(double now) {
         queuedMode_.reset();
         queuedCp_.reset();
         sessionUp_ = true;
+#ifdef SKW_HAVE_VOICE
+        // Broadcast voice is for an idle station. Left open it took the
+        // microphone of the session - in cleartext, encrypted or not.
+        dropBroadcastVoice();
+#endif
+        // A token of an earlier session names ARQ state that this one
+        // replaces: resuming with it would join two sequence spaces.
+        if (!(sessionCaps_ & kCapResume) ||
+            resumeCtx_.sessionId != sessionId_) {
+          resumeCtx_.valid = false;
+        }
 #ifdef SKW_HAVE_CRYPTO
         if ((cfg_.policy.caps & kCapEncryption) && !cryptoOn_) {
           // Encryption was asked for here and this session does not have
@@ -1670,6 +1705,7 @@ void LinkEngine::drainFsmActions(double now) {
             // the old one's queued data.
             if (remoteCall_ == pipelinePeer_) {
               replayPipelineForFreshPeer();
+              pausedForResume_ = false;
             } else {
               discardPausedPipeline();
             }
@@ -1759,12 +1795,14 @@ void LinkEngine::drainFsmActions(double now) {
           resumeCtx_.valid = false;
         }
 #endif
-        heldForPeer_.clear();  // that connect failed, or its session is over
+        noteDiscard(heldForPeer_.size(), remoteCall_);  // connect failed
+        heldForPeer_.clear();
         if (clean) resumeCtx_.valid = false;
         if (cfg_.cwId) cwPending_ = true;  // identify after the session
-        if (!sessionUp_ && pausedForResume_ && resumeCtx_.valid) {
+        if (!sessionUp_ && pausedForResume_) {
           // A connect attempt that never came up says nothing about the
-          // session still paused behind it: its context stays as it was.
+          // session still paused behind it: its data stays, with or
+          // without a token to resume by.
         } else if (resumeCtx_.valid && (sessionCaps_ & kCapResume)) {
           pausedForResume_ = true;
           resumeCtx_.mode = mode_;
@@ -2479,8 +2517,12 @@ std::optional<std::vector<cfloat>> LinkEngine::tick(double now) {
   if (wasConnected_ && !connectedNow) {
     recordChanMem(now);
     // A session that adopted a narrower family by answering a narrower
-    // CALL hands the radio back on the operator's configured family.
-    cfg_.policy.family = configuredFamily_;
+    // CALL hands the radio back on the operator's configured family - once
+    // it is over: the DISC, and the answer to a peer already calling
+    // again, still belong on the session's (else restored above, at Idle).
+    if (fsm_.state() == FsmState::Idle) {
+      cfg_.policy.family = configuredFamily_;
+    }
     // Turn-taking state must not outlive the session (a paused-for-
     // resume pipeline still needs working ARQ timers next connect).
     arqTx_.setSuspended(false, now);
@@ -4302,6 +4344,7 @@ void LinkEngine::onFrame(const ParsedFrame& in, const QualityMeasurement& q,
       if (want <= cur) want = uint16_t(want + 0x100);
       if (want == uint16_t(cur + 1)) {
         crypto_.setEpoch(want);
+        harq_.clear();
       } else if (ku->newEpoch != uint8_t(cur & 0xFF)) {
         return;  // neither the next epoch nor a repeat of the current one
       }

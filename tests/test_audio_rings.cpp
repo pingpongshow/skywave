@@ -1,6 +1,7 @@
 #include <thread>
 #include <vector>
 
+#include "io/audio.hpp"
 #include "io/ring.hpp"
 #include "skytest.hpp"
 
@@ -92,6 +93,19 @@ TEST_CASE(ring_discard_written) {
     CHECK(r.consumerPos() != pos);
     CHECK_EQ(r.writeAvailable(), empty);
   }
+}
+
+// Reopening after a loss: exactly the device that was lost, or none.
+TEST_CASE(lost_device_is_not_replaced_by_a_similar_one) {
+  using V = std::vector<std::string>;
+  const std::string codec = "USB Audio CODEC";
+  CHECK_EQ(pickSameDevice(V{"Speakers", codec}, codec, 1, 0), 1);
+  CHECK_EQ(pickSameDevice(V{"Speakers"}, codec, 1, 0), -1);
+  CHECK_EQ(pickSameDevice(V{"Speakers", codec + " 2"}, codec, 1, 0), -1);
+  // Two of the same: the second stays the second; one missing, no telling.
+  CHECK_EQ(pickSameDevice(V{codec, "Speakers", codec}, codec, 2, 1), 2);
+  CHECK_EQ(pickSameDevice(V{codec, "Speakers"}, codec, 2, 1), -1);
+  CHECK_EQ(pickSameDevice(V{codec, codec}, codec, 1, 0), -1);
 }
 
 SKYTEST_MAIN
