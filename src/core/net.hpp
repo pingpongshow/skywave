@@ -179,9 +179,9 @@ inline long recvNow(int fd, void* p, size_t n) {
     WSASetLastError(WSAEWOULDBLOCK);
     return -1;
   }
-  return recv(fd, p, n);
+  return net::recv(fd, p, n);
 #else
-  return recv(fd, p, n, MSG_DONTWAIT);
+  return net::recv(fd, p, n, int(MSG_DONTWAIT));
 #endif
 }
 
