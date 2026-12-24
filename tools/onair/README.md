@@ -36,8 +36,12 @@ build/onair_sounder score --wav kiwi_rec.wav --manifest snd.manifest --csv run1.
   `output_gain_db = 0`. Set drive with the radio's DAX TX gain and RF power, not
   by raising this: above 0 dBFS the interface clips.
 - **Segments.** Frames are grouped into keyed segments (`--segment 30`
-  s) with unkeyed pauses (`--pause 3` s). This bounds continuous key-down
-  and stays under the bridge's 45 s watchdog. `play --from-segment N`
+  s) with unkeyed pauses (`--pause 3` s). This bounds continuous key-down.
+  A frame longer than `--segment` gets a segment of its own, and the slow
+  CSS modes can pass the bridge's 45 s watchdog (NARROW M1 with 60 bytes
+  is about 85 s). `gen` and `play` then print the `--max-key` value to
+  start `flexptt.py` with. The modem's own long frames need the same: its
+  watchdog is `tx_watchdog_s`, 120 s by default. `play --from-segment N`
   resumes an interrupted run.
 - **Recordings.** Any sample rate, mono (channel 0 of a stereo file).
   Use `--rate` when the receiver's true rate differs from the WAV header

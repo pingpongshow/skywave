@@ -241,6 +241,17 @@ void appendSilence(std::vector<cfloat>& bb, double sec) {
   bb.insert(bb.end(), size_t(sec * kFsBaseband), cfloat(0, 0));
 }
 
+// flexptt.py cuts a transmission at 45 s unless told otherwise.
+void noteLongestSegment(const Manifest& m) {
+  double longest = 0.0;
+  for (const auto& s : m.segments) longest = std::max(longest, s.endSec - s.startSec);
+  if (longest > 43.0) {
+    std::printf("NOTE: the longest keyed segment is %.0f s. Start flexptt.py "
+                "with --max-key %.0f or its watchdog will cut it.\n",
+                longest, std::ceil(longest + 5.0));
+  }
+}
+
 int cmdGen(const GenArgs& a) {
   if (a.call.empty() && !a.noId) {
     die("--call is required for an on-air sounding (or --no-id for a "
@@ -357,6 +368,7 @@ int cmdGen(const GenArgs& a) {
   std::printf("wrote %s (%.1f s, %zu frames, %zu segments, %.0f s keyed)\n",
               a.out.c_str(), double(audio.size()) / kFsAudio,
               m.frames.size(), m.segments.size(), keyed);
+  noteLongestSegment(m);
   std::printf("wrote %s\n", mpath.c_str());
   std::printf("family %s occupies %.0f-%.0f Hz audio: set the receiver "
               "passband to cover it (USB, AGC off)\n",
@@ -465,6 +477,16 @@ int cmdPlay(const PlayArgs& a) {
   if (!readManifest(manifestPathFor(a.wav), m)) {
     die("cannot read the manifest next to %s", a.wav.c_str());
   }
+  // The whole sounding must be there before anything is keyed: a cut WAV
+  // would go out without its closing CW ID.
+  for (size_t s = size_t(a.fromSegment); s < m.segments.size(); ++s) {
+    const auto& seg = m.segments[s];
+    if (seg.startSec < 0.0 || seg.endSec <= seg.startSec ||
+        seg.endSec * kFsAudio > double(w.samples.size()) + 0.01 * kFsAudio) {
+      die("segment %s is not in the WAV (wrong or cut file?)", std::to_string(s + 1).c_str());
+    }
+  }
+  noteLongestSegment(m);
   if (a.device.empty()) die("--device is required (see: onair_sounder devices)");
   if (Pa_Initialize() != paNoError) die("PortAudio init failed");
   const int dev = findDevice(a.device);
@@ -715,6 +737,7 @@ int cmdScore(const ScoreArgs& a) {
   std::map<int, size_t> bySeq;
   for (size_t i = 0; i < m.frames.size(); ++i) bySeq[m.frames[i].seq] = i;
   std::vector<double> txT, rxT;
+  std::vector<int> txSeg;  // segment of each txT/rxT entry
   std::vector<FrameScore> sc(m.frames.size());
   std::vector<bool> used(decodes.size(), false);
   for (size_t d = 0; d < decodes.size(); ++d) {
@@ -730,8 +753,12 @@ int cmdScore(const ScoreArgs& a) {
     if (r.payload != makePayload(m.runSeed, seq, f.mode, f.payloadLen)) continue;
     used[d] = true;
     auto& s = sc[it->second];
+    // Heard twice (the sounding recorded twice, or found at two offsets):
+    // the first counts.
+    if (s.out == Outcome::Ok) continue;
     s.out = Outcome::Ok;
     s.rxSec = decodes[d].rxSec;
+    txSeg.push_back(f.segment);
     txT.push_back(f.startSec);
     rxT.push_back(decodes[d].rxSec);
   }
@@ -741,10 +768,6 @@ int cmdScore(const ScoreArgs& a) {
   // rate is the pooled within-segment slope, and each segment gets its
   // own offset; a segment with no decoded frame falls back to the global
   // line through all of them.
-  std::vector<int> txSeg;
-  for (size_t i = 0; i < m.frames.size(); ++i) {
-    if (sc[i].out == Outcome::Ok) txSeg.push_back(m.frames[i].segment);
-  }
   // Outliers: a window opened by a stray detection can hold the real
   // frame further in, and the frame is then stamped with the stray
   // detection's time (observed: 1.03 s early). One such point ruins the

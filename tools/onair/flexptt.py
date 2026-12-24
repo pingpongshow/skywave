@@ -28,10 +28,15 @@ Safety:
   the radio's lowest setting). --set-min-power sets rfpower=0 on connect.
 - a watchdog unkeys the radio after --max-key seconds of continuous
   transmission;
-- every exit path (Ctrl-C, SIGTERM, a lost client) sends `xmit 0`;
+- every exit path (Ctrl-C, SIGTERM, a closed terminal, a lost client)
+  releases the radio (kill -9 and a power cut cannot: the radio's own
+  transmit timeout is the last resort);
 - a release counts only once the radio's side has accepted it. Until then
   it is retried, nobody can key, and exiting without it says so and
   returns status 1.
+--kenwood has NO power guard (set the power on the rig), and confirms a
+release by asking for the rig's status (`IF;`); with a rig that does not
+answer that, exiting reports the release as unconfirmed.
 
 Usage:
   tools/onair/flexptt.py --discover
@@ -41,6 +46,8 @@ Usage:
 """
 import argparse
 import asyncio
+import contextlib
+import os
 import re
 import signal
 import socket
@@ -51,7 +58,13 @@ FLEX_API_PORT = 4992
 
 
 def log(msg):
-    print(time.strftime("%H:%M:%S ") + msg, flush=True)
+    """Never raises: a closed terminal or a dead `| tee` must not stop the
+    code that releases the radio."""
+    try:
+        print(time.strftime("%H:%M:%S ") + msg, flush=True)
+    except (OSError, ValueError):
+        with contextlib.suppress(OSError, ValueError):
+            sys.stdout = open(os.devnull, "w")
 
 
 def discover(timeout):
@@ -99,17 +112,24 @@ class FlexBackend:
 
     async def connect(self, for_release=False):
         self.rfpower = None  # whatever the last connection said is stale
-        self.reader, self.writer = await asyncio.wait_for(
+        reader, writer = await asyncio.wait_for(
             asyncio.open_connection(self.host, FLEX_API_PORT), 5)
         banner = []
-        # The radio greets with "V<version>" then "H<handle>".
-        while len(banner) < 2:
-            line = await asyncio.wait_for(self.reader.readline(), 5)
-            if not line:
-                raise ConnectionError("radio closed the API connection")
-            line = line.decode("ascii", "replace").strip()
-            if line[:1] in ("V", "H"):
-                banner.append(line)
+        # The radio greets with "V<version>" then "H<handle>". Until it has,
+        # this is not a connection: one kept without its reader task would
+        # never be replaced.
+        try:
+            while len(banner) < 2:
+                line = await asyncio.wait_for(reader.readline(), 5)
+                if not line:
+                    raise ConnectionError("radio closed the API connection")
+                line = line.decode("ascii", "replace").strip()
+                if line[:1] in ("V", "H"):
+                    banner.append(line)
+        except BaseException:
+            writer.close()
+            raise
+        self.reader, self.writer = reader, writer
         log(f"flex: connected to {self.host} ({' '.join(banner)})")
         asyncio.ensure_future(self._drain(self.reader, self.writer))
         self.status.clear()
@@ -150,7 +170,9 @@ class FlexBackend:
                 if not line:
                     break
                 line = line.decode("ascii", "replace").strip()
-                if "|transmit " in line:
+                # `transmit band N ...` lines carry the STORED power of each
+                # band, not the power in use.
+                if "|transmit " in line and "|transmit band " not in line:
                     p = re.search(r"\brfpower=(\d+)", line)
                     if p:
                         new = int(p.group(1))
@@ -170,7 +192,7 @@ class FlexBackend:
                 if m and int(m.group(2), 16) != 0:
                     log(f"flex: command {m.group(1)} FAILED "
                         f"(error 0x{m.group(2)}) {m.group(3)}")
-        except (ConnectionError, OSError):
+        except (OSError, ValueError):  # ValueError: an over-long line
             pass
         log("flex: API connection closed")
         writer.close()
@@ -233,6 +255,7 @@ class KenwoodBackend:
         host, _, port = target.rpartition(":")
         self.host, self.port = host or "127.0.0.1", int(port)
         self.reader = self.writer = None
+        self.confirmed = True  # the last release was seen in the rig's status
 
     async def connect(self):
         self.reader, self.writer = await asyncio.wait_for(
@@ -257,6 +280,47 @@ class KenwoodBackend:
             await self.connect()
         self.writer.write(b"TX;" if on else b"RX;")
         await self.writer.drain()
+        if not on:
+            self.confirmed = await self._released()
+            if not self.confirmed:
+                log("kenwood: the rig does not report its TX state; "
+                    "release NOT confirmed")
+
+    async def _released(self):
+        """After RX;: True once the rig's status says receive, False if it
+        gives no status. Raises if it refuses or stays in transmit."""
+        buf = await self._read(0.1)
+        if re.search(rb"[?EO];", buf):
+            raise ConnectionError(f"rig refused RX; ({buf.decode('ascii', 'replace')})")
+        seen = False
+        for _ in range(5):
+            self.writer.write(b"IF;")
+            await self.writer.drain()
+            # IF + 35 characters + ';'; the TX flag is the 29th character.
+            m = re.search(rb"IF[^;]{26}([01])[^;]*;", await self._read(0.3, b";"))
+            if m:
+                seen = True
+                if m.group(1) == b"0":
+                    return True
+                await asyncio.sleep(0.1)
+        if seen:
+            raise ConnectionError("rig still reports transmit after RX;")
+        return False
+
+    async def _read(self, sec, until=None):
+        buf = b""
+        end = time.monotonic() + sec
+        while (left := end - time.monotonic()) > 0:
+            try:
+                got = await asyncio.wait_for(self.reader.read(4096), left)
+            except asyncio.TimeoutError:
+                break
+            if not got:
+                raise ConnectionError("rig closed the connection")
+            buf += got
+            if until and buf.endswith(until):
+                break
+        return buf
 
 
 class DryBackend:
@@ -285,6 +349,7 @@ class Bridge:
         self.keyed_at = 0.0
         self.lock = asyncio.Lock()
         self.tripped = False
+        self.stopping = False
         self.release_failed = False  # retried by the watchdog
         self.retry_at = 0.0
         if isinstance(backend, FlexBackend):
@@ -304,8 +369,10 @@ class Bridge:
         while a command is in flight, so look again after each one."""
         async with self.lock:
             while True:
+                if self.tripped and not self.holders and not self.keyed:
+                    self.tripped = False  # everyone has let go
                 want = (bool(self.holders) and not self.tripped
-                        and not self.release_failed)
+                        and not self.release_failed and not self.stopping)
                 if want == self.keyed:
                     return
                 if not await self._apply(want):
@@ -353,8 +420,6 @@ class Bridge:
                     "clients must UNKEY before keying again")
                 self.tripped = True
                 await self.update()
-            if self.tripped and not self.holders and not self.keyed:
-                self.tripped = False
 
     async def client(self, reader, writer):
         peer = writer.get_extra_info("peername")
@@ -375,7 +440,7 @@ class Bridge:
                     log(f"client {tag}: ignoring '{cmd}'")
                     continue
                 await self.update()
-        except (ConnectionError, OSError):
+        except (OSError, ValueError):
             pass
         finally:
             self.holders.discard(cid)
@@ -385,8 +450,8 @@ class Bridge:
 
     async def shutdown(self, attempts=10):
         """Release the radio. False: it could not be confirmed."""
+        self.stopping = True  # clients still attached cannot key again
         self.holders.clear()
-        self.tripped = True
         # Belt and braces: released even if we believe it already is.
         async with self.lock:
             # A command cut off by the exit may still be answered; that
@@ -398,7 +463,7 @@ class Bridge:
                 if n:
                     await asyncio.sleep(self.RETRY_SEC)
                 if await self._apply(False):
-                    return True
+                    return getattr(self.backend, "confirmed", True)
         return False
 
 
@@ -416,15 +481,21 @@ async def main_async(args):
                               args.set_min_power, rig, args.rigctl_ptt)
     await backend.connect()
     bridge = Bridge(backend, args.max_key)
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGQUIT, signal.SIGHUP):
+        # Under nohup SIGHUP is ignored: leave it so.
+        if sig != signal.SIGHUP or signal.getsignal(sig) != signal.SIG_IGN:
+            loop.add_signal_handler(sig, stop.set)
     server = await asyncio.start_server(bridge.client, args.listen, args.port)
     log(f"PTT server on {args.listen}:{args.port} "
         f"(watchdog {args.max_key:.0f} s); Ctrl-C to stop")
-    stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, stop.set)
     wd = asyncio.ensure_future(bridge.watchdog())
+    # Without its watchdog the bridge must not go on keying.
+    wd.add_done_callback(lambda _: stop.set())
     await stop.wait()
+    if wd.done():
+        log("watchdog stopped unexpectedly: releasing and exiting")
     wd.cancel()
     server.close()
     if await bridge.shutdown():
@@ -461,7 +532,9 @@ def main():
     ap.add_argument("--port", type=int, default=4600,
                     help="PTT server port (point the modem's PTTPORT here)")
     ap.add_argument("--max-key", type=float, default=45.0,
-                    help="watchdog: longest continuous TX, seconds")
+                    help="watchdog: longest continuous TX, seconds (default "
+                         "45; slow CSS modes send longer frames, see "
+                         "tools/onair/README.md)")
     args = ap.parse_args()
     if args.discover:
         radios = discover(3.0)

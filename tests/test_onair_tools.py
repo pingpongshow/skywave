@@ -6,6 +6,8 @@ import contextlib
 import io
 import os
 import random
+import signal
+import socket
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -97,8 +99,12 @@ async def max_key_trips():
     await asyncio.sleep(0.7)
     assert not r.tx and b.tripped
     b.holders.clear()
-    await asyncio.sleep(0.3)
-    assert not b.tripped
+    await b.update()
+    b.holders.add(2)  # at once: this KEY must not be swallowed
+    await b.update()
+    assert r.tx and not b.tripped
+    b.holders.clear()
+    await b.update()
     wd.cancel()
 
 
@@ -122,6 +128,8 @@ class FakeFlex:
         self.power = 0
         self.api = []
         self.rig_slow = 0.0
+        self.rig_drop = False
+        self.mute = False      # accept, but never greet
 
     async def start(self):
         self.s1 = await asyncio.start_server(self.on_api, "127.0.0.1", 0)
@@ -135,6 +143,10 @@ class FakeFlex:
 
     async def on_api(self, rd, wr):
         self.api.append(wr)
+        if self.mute:
+            await rd.read()
+            wr.close()
+            return
         wr.write(b"V1.4\nH123\n")
         while line := await rd.readline():
             seq, cmd = line.decode().strip()[1:].split("|", 1)
@@ -147,6 +159,8 @@ class FakeFlex:
 
     async def on_rig(self, rd, wr):
         while line := await rd.readline():
+            if self.rig_drop:
+                break
             on = line.split()[1] != b"0"
             slow, self.rig_slow = self.rig_slow, 0.0
             await asyncio.sleep(slow)
@@ -170,7 +184,7 @@ async def flex(use_rig):
     await asyncio.sleep(0.2)
     assert not f.tx and not b.keyed, "power guard"
     b.holders.clear()
-    await asyncio.sleep(0.4)
+    await b.update()
     f.power = 0
     f.status()
     await asyncio.sleep(0.1)
@@ -201,6 +215,128 @@ async def power_already_high():
     f.s2.close()
 
 
+async def band_status_is_not_the_power():
+    f = FakeFlex()
+    f.power = 100
+    await f.start()
+    be = flexptt.FlexBackend("127.0.0.1", 0, False)
+    await be.connect()
+    f.api[-1].write(b"S1|transmit band 9 band_name=WWV rfpower=0\n")
+    await asyncio.sleep(0.1)
+    assert be.rfpower == 100
+    f.s1.close()
+    f.s2.close()
+
+
+async def kenwood(status, refuse):
+    """`status`: the rig answers IF;. `refuse`: it rejects RX;."""
+    rig = {"tx": False}
+
+    async def on_rig(rd, wr):
+        while cmd := await rd.read(3):
+            if cmd == b"TX;":
+                rig["tx"] = True
+            elif cmd == b"RX;" and refuse:
+                wr.write(b"?;")
+            elif cmd == b"RX;":
+                rig["tx"] = False
+            elif cmd == b"IF;" and status:
+                flag = b"1" if rig["tx"] else b"0"
+                wr.write(b"IF" + b"0" * 26 + flag + b"0" * 8 + b";")
+            elif cmd == b"IF;":
+                wr.write(b"?;")
+        wr.close()
+
+    srv = await asyncio.start_server(on_rig, "127.0.0.1", 0)
+    be = flexptt.KenwoodBackend(
+        f"127.0.0.1:{srv.sockets[0].getsockname()[1]}")
+    b, wd = await bridge(be)
+    b.holders.add(1)
+    await b.update()
+    await asyncio.sleep(0.05)
+    assert rig["tx"]
+    b.holders.clear()
+    await b.update()
+    assert b.keyed == refuse and rig["tx"] == refuse
+    wd.cancel()
+    assert await b.shutdown(attempts=2) == (status and not refuse)
+    srv.close()
+
+
+# The real script as a process: signals, a dead stdout, a slow radio.
+RUN = ("import sys; sys.dont_write_bytecode = True; "
+       "sys.path.insert(0, sys.argv.pop(1)); import flexptt; "
+       "flexptt.FLEX_API_PORT = int(sys.argv.pop(1)); sys.exit(flexptt.main())")
+
+
+async def until(cond, sec=10.0):
+    for _ in range(int(sec / 0.05)):
+        if cond():
+            return True
+        await asyncio.sleep(0.05)
+    return cond()
+
+
+async def process(case):
+    f = FakeFlex()
+    rig = await f.start()
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    rd, wr = os.pipe()
+    p = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", RUN, os.path.dirname(flexptt.__file__),
+        str(flexptt.FLEX_API_PORT), "--radio", "127.0.0.1", "--rigctl",
+        f"127.0.0.1:{rig[1]}", "--port", str(port), "--max-key",
+        "1.5" if case == "watchdog" else "60", stdout=wr,
+        stderr=asyncio.subprocess.DEVNULL)
+    os.close(wr)
+    try:
+        for _ in range(200):
+            try:
+                _, client = await asyncio.open_connection("127.0.0.1", port)
+                break
+            except OSError:
+                await asyncio.sleep(0.05)
+        if case == "slow_greeting":
+            # The status link drops, and its replacement never greets.
+            f.mute = True
+            f.api[-1].close()
+            await asyncio.sleep(0.3)
+            client.write(b"KEY\n")
+            await asyncio.sleep(5.5)
+            client.write(b"UNKEY\n")
+            f.mute = False
+            await asyncio.sleep(0.5)
+        client.write(b"KEY\n")
+        assert await until(lambda: f.tx), f"{case}: never keyed"
+        if case == "slow_greeting":
+            return
+        if case in ("watchdog", "retry"):
+            os.close(rd)  # `| tee log` died
+            rd = -1
+        if case == "watchdog":
+            assert await until(lambda: not f.tx), "watchdog died with stdout"
+            return
+        f.rig_drop = case == "retry"
+        p.send_signal(signal.SIGINT if case == "retry"
+                      else getattr(signal, case))
+        if case == "retry":
+            await asyncio.sleep(1.0)
+            f.rig_drop = False
+        await asyncio.wait_for(p.wait(), 15)
+        assert not f.tx, f"{case}: left the radio keyed"
+        assert p.returncode in (0, 120), (case, p.returncode)
+    finally:
+        if p.returncode is None:
+            p.kill()
+            await p.wait()
+        if rd >= 0:
+            os.close(rd)
+        f.s1.close()
+        f.s2.close()
+
+
 def stream_check():
     p = kr.make_payload(24 * 1024)
     assert len({p[i:i + 64] for i in range(len(p) - 64)}) == len(p) - 64
@@ -223,7 +359,7 @@ def stream_check():
 def main():
     tests = [failed_release_is_retried, lost_key_reply_releases,
              unkey_during_key, max_key_trips, shutdown_is_honest,
-             power_already_high]
+             power_already_high, band_status_is_not_the_power]
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out):
@@ -232,6 +368,12 @@ def main():
                 asyncio.run(asyncio.wait_for(t(), 20))
             for rig in (False, True):
                 asyncio.run(asyncio.wait_for(flex(rig), 20))
+            for status, refuse in ((True, False), (True, True),
+                                   (False, False)):
+                asyncio.run(asyncio.wait_for(kenwood(status, refuse), 20))
+            for c in ("SIGHUP", "SIGTERM", "SIGINT", "SIGQUIT", "watchdog",
+                      "retry", "slow_greeting"):
+                asyncio.run(asyncio.wait_for(process(c), 40))
     except BaseException:
         print(out.getvalue())
         raise
