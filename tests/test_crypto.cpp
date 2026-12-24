@@ -223,7 +223,8 @@ TEST_CASE(crypto_nonce_uniqueness_streams_epochs) {
   i.setEpoch(2);
   r.setEpoch(2);
   auto cE2 = i.seal(0, 21, aad, msg);
-  CHECK(cE1 != cE2);
+  // The same sequence number: only the epoch's key can make it differ.
+  CHECK(i.seal(0, 20, aad, msg) != cE1);
   CHECK(r.open(0, 21, aad, cE2).has_value());
   CHECK(r.open(0, 20, aad, cE1).has_value());  // grace window
   CHECK(!i.seal(0, 22, aad, msg).empty());

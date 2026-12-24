@@ -532,6 +532,7 @@ TEST_CASE(dropped_data_is_always_reported) {
   CHECK_EQ(p.a.txBacklog(), before);
   CHECK_EQ(discarded(p.a), size_t(700));
 
+#ifdef SKW_HAVE_CRYPTO
   // An encrypted session never resumes.
   Pair q(25.0, 9950, true);
   CHECK(q.connect());
@@ -542,6 +543,7 @@ TEST_CASE(dropped_data_is_always_reported) {
   CHECK(q.blackout());
   CHECK_EQ(q.a.txBacklog(), size_t(0));
   CHECK(discarded(q.a) > 0);
+#endif
 }
 
 // Paused data outlives an unanswered call even without a token to resume
