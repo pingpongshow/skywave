@@ -107,7 +107,7 @@ and set its level so bursts peak at the rig's maximum deviation
 cd build && ctest -j8
 ```
 
-The suite (48 tests) covers unit, PHY loopback, two-engine link,
+The test suite covers unit, PHY loopback, two-engine link,
 conformance, docs-consistency, two-modem process-level (ST2) and real
 audio-device tests (ST3: two duplex loopback devices, enabled with
 `-DSKW_HARDWARE_TESTS=ON`; skipped otherwise).

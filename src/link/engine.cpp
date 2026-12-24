@@ -1273,7 +1273,7 @@ std::optional<LinkEngine::Opened> LinkEngine::openSessionFrame(
 #endif  // SKW_HAVE_CRYPTO
 
 bool LinkEngine::sendBroadcast(std::span<const uint8_t> bytes) {
-  if (bytes.empty() || bytes.size() > 16 * kBcastMaxPayload) return false;
+  if (bytes.empty() || bytes.size() > kBcastMaxBytes) return false;
   const size_t count = (bytes.size() + kBcastMaxPayload - 1) /
                        kBcastMaxPayload;
   for (size_t i = 0; i < count; ++i) {

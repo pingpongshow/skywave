@@ -100,7 +100,12 @@ CliArgs parseCli(int argc, char** argv, skw::Config& cfg) {
     else if (!std::strcmp(s, "--voice-port")) port(i, s, cfg.voicePort);
     else if (!std::strcmp(s, "--audio-in")) { if (auto* v = need(i, s)) skw::parseAudioDevice(v, cfg.inputDevice, cfg.inputDeviceName); }
     else if (!std::strcmp(s, "--audio-out")) { if (auto* v = need(i, s)) skw::parseAudioDevice(v, cfg.outputDevice, cfg.outputDeviceName); }
-    else if (!std::strcmp(s, "--log-level")) { if (auto* v = need(i, s)) cfg.logLevel = atoi(v); }
+    else if (!std::strcmp(s, "--log-level")) { 
+      if (auto* v = need(i, s); v && !skw::parseInteger(v, cfg.logLevel)) {
+        std::fprintf(stderr, "bad log level: %s\n", v);
+        a.parseOk = false;
+      }
+    }
     else if (!std::strcmp(s, "--log-file")) { if (auto* v = need(i, s)) cfg.logFile = v; }
     else {
       std::fprintf(stderr, "unknown option: %s\n", s);
@@ -112,10 +117,14 @@ CliArgs parseCli(int argc, char** argv, skw::Config& cfg) {
 
 #ifdef SKW_HAVE_GUI
 // Index to show as selected: a configured name, resolved now. A name with
-// no device is kMissingDevice, not -1: that is the system default.
-int selectedDevice(const std::string& name, int index, bool input) {
-  if (name.empty()) return index;
-  const int found = skw::findAudioDevice(name, input);
+// no device is kMissingDevice, not -1: that is the system default. A
+// configured INDEX is good only for the first open (devices are renumbered
+// as they come and go); from then on it means the device it opened.
+int selectedDevice(const std::string& name, int index,
+                   const std::string& openName, bool input) {
+  const std::string& want = name.empty() && index >= 0 ? openName : name;
+  if (want.empty()) return index;
+  const int found = skw::findAudioDevice(want, input);
   return found < 0 ? skw::Gui::kMissingDevice : found;
 }
 #endif  // SKW_HAVE_GUI
@@ -272,8 +281,10 @@ int main(int argc, char** argv) {
         gui.reset();
       } else {
         gui->setAudioSelection(
-            selectedDevice(cfg.inputDeviceName, cfg.inputDevice, true),
-            selectedDevice(cfg.outputDeviceName, cfg.outputDevice, false));
+            selectedDevice(cfg.inputDeviceName, cfg.inputDevice,
+                           audio->inputName(), true),
+            selectedDevice(cfg.outputDeviceName, cfg.outputDevice,
+                           audio->outputName(), false));
         gui->setPortInfo(cfg.dataPort, cfg.ctrlPort, cfg.voicePort);
       }
     }
@@ -313,8 +324,10 @@ int main(int argc, char** argv) {
       if (!gui) return;
       gui->setAudioDevices(skw::listAudioDevices());
       gui->setAudioSelection(
-          selectedDevice(cfg.inputDeviceName, cfg.inputDevice, true),
-          selectedDevice(cfg.outputDeviceName, cfg.outputDevice, false));
+          selectedDevice(cfg.inputDeviceName, cfg.inputDevice,
+                         audioCfg.inputName, true),
+          selectedDevice(cfg.outputDeviceName, cfg.outputDevice,
+                         audioCfg.outputName, false));
     };
 #endif
     while (!g_stop) {

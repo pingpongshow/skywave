@@ -154,7 +154,7 @@ STATUS STATE=<fsm> CALL=<my> REMOTE=<peer|-> FAMILY=<f> MODE=<Mx|AUTO(Mx)>
 NET=<bps> SNR=<local> RSNR=<remote|-> CFO=<tx_align_hz> RETRY=<ratio>
 BUSY=<0|1> LISTEN=<0|1> COMPRESS=<0|1> CRYPTO=<0|1> EPOCH=<n> RESUME=<0|1>
 MASK=<count> VOICE=<off|open|talking|bcastrx> TXBUF=<bytes> FOK=<n> FFAIL=<n>
-TURN=<ISS|IRS|->
+TURN=<ISS|IRS|-> AUDIO=<OK|LOST>
 ```
 
 `TURN` is this station's role in the scheduled turn-taking MAC: `ISS`
@@ -163,6 +163,9 @@ TURN=<ISS|IRS|->
 `MODE` is `Mx` when the mode is pinned (`MODE Mx`), including while idle
 (the pin applies from the next session), and `AUTO(Mx)` when the AMC
 chooses, with the mode in use.
+
+`AUDIO=LOST` means the sound device has stopped and nothing can be sent or
+received (see `EVT:AUDIO LOST`).
 
 `CFO` is the current TX frequency-alignment correction
 ([PROTOCOL.md](PROTOCOL.md)): the offset of the path this station
@@ -260,7 +263,7 @@ Settings that need the link engine rebuilt (`MYCALL`, `FAMILY`, `MAXMODE`,
 when nothing is owed to the air: immediately on an idle modem, otherwise
 when the session, CQ or broadcast in progress has ended. A `CONNECT` given
 meanwhile is placed once they are in force; `CQ`, `BEACON` and
-`BROADCAST` answer `ERROR:STATE` until then. Data already submitted on the
+`BCAST` answer `ERROR:STATE` until then. Data already submitted on the
 data port is kept.
 
 `MON:` lines carry the real ladder mode — there is no legacy level field

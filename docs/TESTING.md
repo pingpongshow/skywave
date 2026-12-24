@@ -64,7 +64,7 @@ sound card delivers: two estimators that relied on the out-of-band noise
 looked right there and were wrong in the modem (robust-tier process noise,
 CSS SNR). `--baseband` keeps the old path for A/B.
 
-The CI quick profile is `test_conformance` (a few representative points);
+The quick profile is `test_conformance` (a few representative points);
 full sweeps are run by hand, with `tools/floor_campaign.sh` for the floor
 tables. Acquisition, CFO capture and drift are covered by `test_chirp`,
 `test_zc` and `test_phy_rx`, and by bertool `--cfo` / `--drift`.

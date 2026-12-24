@@ -18,6 +18,21 @@ std::string tmpPath(const char* name) {
 }
 }  // namespace
 
+TEST_CASE(config_required_encryption_fails_closed) {
+  const std::string path = tmpPath("required");
+  for (const char* v : {"ture", "", "2"}) {
+    std::ofstream(path) << "[crypto]\nrequired = " << v << "\n";
+    Config c;
+    CHECK(c.load(path));
+    CHECK(c.cryptoRequired);
+  }
+  std::ofstream(path) << "[crypto]\nrequired = false\n";
+  Config c;
+  CHECK(c.load(path));
+  CHECK(!c.cryptoRequired);
+  std::remove(path.c_str());
+}
+
 TEST_CASE(config_defaults) {
   Config c;
   CHECK_EQ(c.dataPort, kPortData);

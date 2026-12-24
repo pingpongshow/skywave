@@ -662,6 +662,14 @@ TEST_CASE(worker_control_answers) {
   CHECK_EQ(r.run("ENCRYPTKEY " + std::string(64, 'A')),
            std::string("ENCRYPTKEY"));
 #endif
+
+  // A good argument refused is ERROR:STATE, not ERROR:BADARG.
+  r.w->setAudioLost(true);
+  r.w->runOnce();
+  CHECK_EQ(r.run("BCAST 41"), std::string("ERROR:STATE"));
+  r.w->setAudioLost(false);
+  CHECK_EQ(r.run("BCAST " + std::string(2 * 4097, '4')),
+           std::string("ERROR:BADARG"));
 }
 
 TEST_CASE(worker_vhf_mode_range) {

@@ -340,7 +340,11 @@ void Config::applyEntry(const std::string& full, const std::string& val) {
     // Zero or less used to switch the watchdog off without a word.
     else if (full == "modem.tx_watchdog_s") { double w; okv = parseDouble(val, w) && w > 0.0; if (okv) txWatchdogSec = w; }
     else if (full == "crypto.enabled") okv = parseBool(val, cryptoEnabled);
-    else if (full == "crypto.required") okv = parseBool(val, cryptoRequired);
+    else if (full == "crypto.required") {
+      // A typo here must not quietly allow sessions in the clear.
+      okv = parseBool(val, cryptoRequired);
+      if (!okv) cryptoRequired = true;
+    }
     else if (full == "crypto.psk") {
       // Exactly 32 bytes of hex (what ENCRYPTKEY accepts) or empty. Other
       // text used to be decoded leniently into a garbage key.
@@ -368,6 +372,9 @@ void Config::applyEntry(const std::string& full, const std::string& val) {
       SKW_WARN("config: invalid callsign '%s' (3-12 of A-Z 0-9 /); "
                "transmitting is blocked until one is set",
                val.c_str());
+    } else if (!okv && full == "crypto.required") {
+      SKW_WARN("config: crypto.required: '%s' is neither true nor false; "
+               "refusing unencrypted sessions", val.c_str());
     } else if (!okv) {
       SKW_WARN("config: bad value for '%s': '%s' (keeping default)",
                full.c_str(), val.c_str());

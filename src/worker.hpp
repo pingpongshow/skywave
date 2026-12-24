@@ -93,6 +93,12 @@ struct WorkerStatus {
   std::string status;                     // statusLine(): STATUS fields
   std::string freqInfo, audioLevel;
   double netBps = 0.0;
+  bool audioLost = false;  // the sound device stopped: nothing can be sent
+  // Settings a control-port client can change under the GUI.
+  int maxMode = 0, cpMode = -1, pttLeadMs = 0, pttTailMs = 0;
+  bool monitor = false, cwId = false, ultra = false;
+  bool encrypt = false, encryptRequire = false;
+  std::string pttMethod, pttPort;
 };
 
 class ModemWorker : public ControlBackend {

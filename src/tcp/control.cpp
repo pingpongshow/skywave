@@ -6,6 +6,7 @@
 
 #include "core/config.hpp"
 #include "core/strutil.hpp"
+#include "link/frame.hpp"
 
 namespace skw {
 namespace {
@@ -73,8 +74,9 @@ std::string handleControlLine(const std::string& line, ControlBackend& be) {
 
   if (verb == "MYCALL") {
     if (argc == 0) return "MYCALL " + be.myCall();
-    return be.setMyCall(upper(tok[1])) ? "MYCALL " + be.myCall()
-                                       : "ERROR:BADARG";
+    if (be.setMyCall(upper(tok[1]))) return "MYCALL " + be.myCall();
+    // A good callsign refused: a session is up.
+    return validateCallsign(tok[1]) ? "ERROR:STATE" : "ERROR:BADARG";
   }
   if (verb == "CONNECT") {
     if (argc != 1) return "ERROR:BADARG";
@@ -144,9 +146,11 @@ std::string handleControlLine(const std::string& line, ControlBackend& be) {
   if (verb == "BCAST") {
     if (argc != 1) return "ERROR:BADARG";
     auto payload = hexDecode(tok[1]);
-    if (!payload || payload->empty()) return "ERROR:BADARG";
+    if (!payload || payload->empty() || payload->size() > kBcastMaxBytes) {
+      return "ERROR:BADARG";
+    }
     return be.bcast(*payload) ? "BCAST " + std::to_string(payload->size())
-                              : "ERROR:BADARG";
+                              : "ERROR:STATE";
   }
   if (verb == "CWID") {
     if (argc == 0) return "CWID " + onOff(be.cwId());
@@ -167,8 +171,8 @@ std::string handleControlLine(const std::string& line, ControlBackend& be) {
   }
   if (verb == "HARQ") {
     if (argc == 0) return "HARQ " + be.harqStr();
-    return be.setHarq(upper(tok[1])) ? "HARQ " + be.harqStr()
-                                     : "ERROR:BADARG";
+    if (be.setHarq(upper(tok[1]))) return "HARQ " + be.harqStr();
+    return harqModeFromString(upper(tok[1])) ? "ERROR:STATE" : "ERROR:BADARG";
   }
   if (verb == "CHANMEM" || verb == "PROBE" || verb == "MASKING" ||
       verb == "RESUME" || verb == "ULTRA") {
@@ -226,7 +230,9 @@ std::string handleControlLine(const std::string& line, ControlBackend& be) {
     }
     if (verb == "ENCRYPTKEY") {
       if (argc != 1) return "ERROR:BADARG";
-      return be.setPsk(tok[1]) ? "ENCRYPTKEY" : "ERROR:BADARG";
+      if (be.setPsk(tok[1])) return "ENCRYPTKEY";
+      return tok[1].size() == 64 && hexDecode(tok[1]) ? "ERROR:STATE"
+                                                      : "ERROR:BADARG";
     }
     return be.keyRotate() ? "KEYROTATE" : "ERROR:STATE";
   }

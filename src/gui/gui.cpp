@@ -62,7 +62,8 @@ int pttMethodIndex(const std::string& name) {
 }
 
 // The modem's error codes are terse; say what the operator can do.
-std::string explainError(const std::string& cmd, const std::string& resp) {
+std::string explainError(const std::string& cmd, const std::string& resp,
+                         bool audioLost) {
   const std::string verb = cmd.substr(0, cmd.find(' '));
   const std::string arg = cmd.size() > verb.size() ? cmd.substr(verb.size() + 1) : "";
   std::string why;
@@ -74,7 +75,11 @@ std::string explainError(const std::string& cmd, const std::string& resp) {
     else if (verb == "ENCRYPTKEY") why = "the key must be 64 hex digits";
     else why = "the modem rejected the value";
   } else if (resp.rfind("ERROR:STATE", 0) == 0) {
-    if (verb == "FAMILY") why = "the family can only change while no session is active";
+    if (audioLost && (verb == "CONNECT" || verb == "CQ" || verb == "BEACON" ||
+                      verb == "BCAST" || verb == "TXTEST" || verb == "VOICESTART" ||
+                      verb == "VOICEPTT"))
+      why = "the sound device has stopped (see Settings, Audio)";
+    else if (verb == "FAMILY") why = "the family can only change while no session is active";
     else if (verb == "ULTRA")
       why = arg == "OFF" ? "ULTRA is the family in use; choose another family first"
                          : "only while no session is active";
@@ -84,7 +89,8 @@ std::string explainError(const std::string& cmd, const std::string& resp) {
     else if (verb == "ENCRYPTION")
       why = arg != "OFF" ? "install a key first (and only while no session is active)"
                         : "only while no session is active";
-    else if (verb == "ENCRYPTKEY") why = "only while no session is active";
+    else if (verb == "ENCRYPTKEY" || verb == "MYCALL" || verb == "HARQ")
+      why = "only while no session is active";
     else if (verb == "KEYROTATE") why = "needs an encrypted session";
     else why = "not possible in the current session state";
   } else {
@@ -667,6 +673,13 @@ void Gui::drawTopBar() {
     nextPill();
     pill("BUSY", col::warn);
   }
+  if (status_.audioLost) {
+    nextPill();
+    if (pill("NO SOUND DEVICE", col::bad, true)) showSettings_ = true;
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("The sound device stopped. Nothing can be sent or received until it is back.");
+    }
+  }
   // The placeholder callsign cannot transmit (the modem refuses).
   if (isPlaceholderCall(status_.call)) {
     nextPill();
@@ -1071,6 +1084,18 @@ void Gui::syncFromModem() {
   seenMode_ = status_.mode;
   seenCall_ = status_.call;
   seenListen_ = field(fields_, "LISTEN", "");
+  // From the configuration, not the published status, which may be older.
+  seen_.maxMode = c.maxMode;
+  seen_.cpMode = c.cpMode;
+  seen_.monitor = ctl_.monitor;
+  seen_.cwId = c.cwId;
+  seen_.ultra = c.ultraEnable;
+  seen_.encrypt = ctl_.encrypt;
+  seen_.encryptRequire = ctl_.encryptRequire;
+  seen_.pttMethod = worker_.pttGet("METHOD");
+  seen_.pttPort = pttPortSaved_;
+  seen_.pttLeadMs = ctl_.pttLead;
+  seen_.pttTailMs = ctl_.pttTail;
 }
 
 void Gui::refreshStatus() {
@@ -1099,6 +1124,40 @@ void Gui::refreshStatus() {
   if (!listen.empty() && listen != seenListen_) {
     seenListen_ = listen;
     ctl_.listen = listen == "1";
+  }
+  if (status_.family.empty()) return;  // nothing published yet
+  auto changed = [](auto& seen, const auto& now) {
+    if (seen == now) return false;
+    seen = now;
+    return true;
+  };
+  if (changed(seen_.maxMode, status_.maxMode)) {
+    ctl_.maxMode = std::clamp(status_.maxMode - kFirstMode, 0, bandMaxMode_ - kFirstMode);
+  }
+  if (changed(seen_.cpMode, status_.cpMode)) {
+    ctl_.cp = status_.cpMode >= 0 && status_.cpMode <= 2 ? status_.cpMode + 1 : 0;
+  }
+  if (changed(seen_.monitor, status_.monitor)) ctl_.monitor = status_.monitor;
+  if (changed(seen_.cwId, status_.cwId)) ctl_.cwid = status_.cwId;
+  if (changed(seen_.ultra, status_.ultra)) ctl_.ultra = status_.ultra;
+  // Both together: "Request" ticked on a stale "Refuse" would drop it.
+  const bool enc = changed(seen_.encrypt, status_.encrypt);
+  if (changed(seen_.encryptRequire, status_.encryptRequire) || enc) {
+    ctl_.encrypt = status_.encrypt;
+    ctl_.encryptRequire = status_.encryptRequire;
+  }
+  if (changed(seen_.pttMethod, status_.pttMethod)) {
+    ctl_.pttMethod = pttMethodIndex(status_.pttMethod);
+  }
+  if (changed(seen_.pttPort, status_.pttPort)) {
+    pttPortSaved_ = status_.pttPort;
+    snprintf(ctl_.pttPort, sizeof(ctl_.pttPort), "%s", pttPortSaved_.c_str());
+  }
+  if (changed(seen_.pttLeadMs, status_.pttLeadMs)) {
+    ctl_.pttLead = pttLeadSaved_ = status_.pttLeadMs;
+  }
+  if (changed(seen_.pttTailMs, status_.pttTailMs)) {
+    ctl_.pttTail = pttTailSaved_ = status_.pttTailMs;
   }
 }
 
@@ -1130,7 +1189,7 @@ void Gui::apply(const std::string& cmd, std::function<void()> revert,
   send(cmd, [this, cmd, revert = std::move(revert), ok = std::move(ok)](const std::string& r) {
     if (r.rfind("ERROR", 0) == 0) {
       if (revert) revert();
-      setNotice(explainError(redactForLog(cmd), r), true);
+      setNotice(explainError(redactForLog(cmd), r, status_.audioLost), true);
     } else if (ok) {
       ok(r);
     }

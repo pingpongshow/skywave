@@ -132,7 +132,7 @@ sideband-inversion correction are always on and have no keys.
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | request encryption on future connects. A station that cannot encrypt still connects, in the clear, with `EVT:CRYPTO CLEARTEXT` |
-| `required` | `false` | refuse a session that would run in the clear (implies `enabled`). Without a usable key every session is refused |
+| `required` | `false` | refuse a session that would run in the clear (implies `enabled`; a value that is neither true nor false counts as `true`). Without a usable key every session is refused |
 | `psk` | empty | 64 hex chars (32 bytes), either case. Anything else loads as **no key** with a `WARN` (the value is not logged) |
 
 ### `[voice]` (voice builds only)
@@ -309,10 +309,15 @@ Read by the test and soak binaries, never by `skywave` itself.
 | `SKW_SOAK_DEBUG` | (unset) | Soak trace output |
 | `SKW_FULL_DUPLEX` | (unset) | Restores the old full-duplex ST2 world; the default is half duplex, which is what turn-taking exists to handle. `SKW_HALF_DUPLEX` is still accepted as a no-op. |
 | `SKW_MONKEY_SIMSEC` | `900` | Phase-1 duration of the monkey soak |
-| `SKW_HARQ_TRIALS` | `12` / `10` | Trial counts in `test_harq` |
+| `SKW_HARQ_TRIALS` | `60` / `10` | Trial counts in `test_harq` |
 | `SKW_GUI_WINDOW` | (unset) | Runs the real-window GUI test; headless path only when unset |
 | `SKW_NO_KEEPALIVE` | (unset) | A/B: disable session keepalives (PROTOCOL.md) |
 | `SKW_VOICE_ARTIFACTS` | (unset) | Directory for decoded voice artifacts from `test_voice` |
+| `SKW_RAMP_SEED`, `SKW_RAMP_DEBUG` | (harness) | Seed and trace output of `test_m3_ramp` |
+| `SKW_SOAK_PRESET`, `SKW_SOAK_EVENTS` | (harness) | Channel preset and event trace of the soaks |
+| `SKW_ST2_BAND`, `SKW_ST2_FAMILY`, `SKW_ST2_PSK`, `SKW_ST2_FM_BYPASS` | (harness) | Band, family, key and FM-chain bypass of the ST2 world |
+| `SKW_TEST_VERBOSE` | (unset) | Extra output from the unit tests |
+| `SKW_TXRX_SWITCH_MS` | (harness) | Simulated transmit/receive switching time |
 | `SKW_ST3_SOAK` | `60` | ST3 hardware soak duration in seconds |
 | `SKW_ST3_IMPAIR` | (unset) | ST3 impairment string |
 | `SKW_ST3_LOGDIR` | `.` | Where the ST3 scripts write their per-station logs |

@@ -263,6 +263,7 @@ class Gui {
   // Last modem values seen in the published status: a widget follows the
   // modem only when that value CHANGES, so an edit in progress is kept.
   std::string seenFamily_, seenMode_, seenCall_, seenListen_;
+  WorkerStatus seen_;  // the settings part
   // Last values the modem accepted for the PTT text fields (revert target).
   std::string pttPortSaved_;
   int pttLeadSaved_ = 50, pttTailSaved_ = 20;

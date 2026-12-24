@@ -44,7 +44,7 @@ session comes up unencrypted by default. The end that asked for encryption
 emits `EVT:CRYPTO CLEARTEXT` (and a `WARN`) every time. Capability bits are
 exchanged before any key exists, so an active attacker can strip the bit
 from `CALL_ACK` and cause exactly this. The policy field
-`requireEncryption` closes it: either end then refuses any session that is
+`ENCRYPTION REQUIRE` (`crypto.required`) closes it: either end then refuses any session that is
 not encrypted — the caller before sending `START`, the responder with
 `START_NAK(encryption required)` — with `EVT:CRYPTO REQUIRED` at the end
 that refused, and no user data sent. It also refuses `RESUME`, which only
@@ -183,7 +183,7 @@ stays readable — a monitor still shows it — and carries an 8-byte MAC:
 | `ENCRYPTKEY <hex>` | install PSK |
 | `KEYROTATE` | manual epoch bump on live encrypted session |
 | INI `[crypto]` | `enabled`, `required`, `psk` |
-| GUI | Security page, crypto builds only |
+| GUI | Settings, Security tab; without crypto support every action there answers "not supported" |
 
 ## Threat Model Notes (Explicit Non-Goals)
 
@@ -192,7 +192,7 @@ stays readable — a monitor still shows it — and carries an 8-byte MAC:
 - PSK compromise allows active MITM of *future* sessions (auth is
   PSK-rooted); PFS protects past traffic only
 - **handshake frames are not authenticated** beyond the KEX itself. Without
-  `requireEncryption` a stripped capability bit yields a cleartext session
+  `ENCRYPTION REQUIRE` (`crypto.required`) a stripped capability bit yields a cleartext session
   (announced, see above). A forged `CALL_ACK`, `START_NAK` or `CALL` can make
   a connect attempt fail, and a forged `CALL` under the peer's callsign can
   drop a live session: denial of service, which jamming achieves as well

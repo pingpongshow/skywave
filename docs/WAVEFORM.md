@@ -540,7 +540,9 @@ interleaved per codeword as on OFDM.
 floors — preamble, sync, header copies and LDPC payload through the
 receiver (`bertool --css-frames`, 100 trials per 0.5 dB, 2026-10-14;
 floor = lowest point with one-shot FER ≤ 15% and every point above it
-too; curves in `docs/conformance/css_frames_floors_2026-10-14/`). The CSS
+too; curves in `docs/conformance/css_frames_floors_2026-10-14/`; NARROW M1
+from the 2026-12-24 re-measurement, `docs/conformance/audio_path_2026-12-24/`).
+The CSS
 band is the noise bandwidth, so narrow families reach deepest:
 
 | Family | `M0`/SF8 | `M1`/SF7 | `M2`/SF6 | `M3`/SF5 |

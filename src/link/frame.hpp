@@ -339,6 +339,7 @@ struct BcastDataBody {
   static std::optional<BcastDataBody> parse(std::span<const uint8_t> b);
 };
 inline constexpr size_t kBcastMaxPayload = 256;
+inline constexpr size_t kBcastMaxBytes = 16 * kBcastMaxPayload;  // one broadcast
 
 enum class VoiceCodec : uint8_t { C700 = 0, C1300 = 1, C2400 = 2, C3200 = 3 };
 inline constexpr const char* voiceCodecName(VoiceCodec c) {

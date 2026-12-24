@@ -397,6 +397,54 @@ TEST_CASE(gui_widget_actions_reach_modem) {
   g.refreshStatus();
   CHECK_EQ(c.family, 2);
   CHECK_EQ(c.mode, 6);  // M9
+  auto publish = [&] {
+    for (int i = 0; i < 4; ++i) {
+      std::vector<float> quiet(size_t(kFsAudio / 10), 0.0f);
+      f.rx.write(quiet);
+      f.worker.runOnce();
+      f.clk.advanceSec(0.3);
+    }
+    g.refreshStatus();
+  };
+  for (const char* cmd : {"MAXMODE M8", "PTTMETHOD TCP", "PTTPORT 127.0.0.1:9",
+                          "PTTLEAD 77", "PTTTAIL 33", "CPMODE LONG"}) {
+    f.gui.submit(cmd);
+  }
+  const bool cw = f.worker.config().cwId;
+  f.worker.control(cw ? "CWID OFF" : "CWID ON");
+  const bool mon = f.worker.monitoring();
+  f.worker.control(mon ? "MONITOR OFF" : "MONITOR ON");
+  std::snprintf(c.call, sizeof(c.call), "%s", "K9TYP");  // being typed
+  publish();
+  CHECK_EQ(c.maxMode, 8 - kFirstMode);
+  CHECK_EQ(c.pttMethod, 4);
+  CHECK(std::string(c.pttPort) == "127.0.0.1:9");
+  CHECK_EQ(c.pttLead, 77);
+  CHECK_EQ(c.pttTail, 33);
+  CHECK_EQ(c.cp, int(CpMode::Long) + 1);
+  CHECK(c.cwid != cw);
+  CHECK(c.monitor != mon);
+  CHECK(std::string(c.call) == "K9TYP");
+#ifdef SKW_HAVE_CRYPTO
+  // REQUIRE set elsewhere is not lost to a tick on stale boxes.
+  CHECK(f.worker.control("ENCRYPTION OFF") == "ENCRYPTION OFF");
+  publish();
+  CHECK(!c.encrypt && !c.encryptRequire);
+  CHECK(f.worker.control("ENCRYPTION REQUIRE") == "ENCRYPTION REQUIRE");
+  publish();
+  CHECK(c.encrypt && c.encryptRequire);
+#endif
+
+  // A dead sound device: the refusal gives the real reason.
+  f.worker.setAudioLost(true);
+  publish();
+  CHECK(f.worker.status().audioLost);
+  CHECK(f.worker.statusLine().find("AUDIO=LOST") != std::string::npos);
+  g.actCq();
+  settle();
+  CHECK(g.notice().error);
+  CHECK(g.notice().text.find("sound device") != std::string::npos);
+  f.worker.setAudioLost(false);
 
   // The placeholder callsign: CQ is explained and not sent (no station
   // answers N0CALL).

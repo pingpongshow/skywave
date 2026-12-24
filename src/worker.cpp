@@ -705,6 +705,18 @@ void ModemWorker::publishStatusLocked(double now) {
   st.freqInfo = freqInfoLocked();
   st.audioLevel = audioLevelLocked();
   st.netBps = engine_->netBps();
+  st.audioLost = txSinkDead_ || audioLost_.load();
+  st.maxMode = cfg_.maxMode;
+  st.cpMode = cfg_.cpMode;
+  st.monitor = monitorOn_;
+  st.cwId = cfg_.cwId;
+  st.ultra = cfg_.ultraEnable;
+  st.encrypt = cfg_.cryptoEnabled || cfg_.cryptoRequired;
+  st.encryptRequire = cfg_.cryptoRequired;
+  st.pttMethod = upperStr(toString(cfg_.pttMethod));
+  st.pttPort = cfg_.pttTarget;
+  st.pttLeadMs = cfg_.pttLeadMs;
+  st.pttTailMs = cfg_.pttTailMs;
   std::lock_guard lock(statusMutex_);
   status_ = std::move(st);
 }
@@ -1739,10 +1751,11 @@ bool ModemWorker::setMode(const std::string& m) {
   const int want = atoi(m.c_str() + 1);
   // One of the band's OFDM modes - the same range MAXMODE and the INI use.
   if (want < kFirstMode || want > bandMaxMode(cfg_.band)) return false;
-  cfg_.mode = want;
-  if (engine_->state() == FsmState::Connected) {
-    return engine_->pinMode(want, nowSec());
+  if (engine_->state() == FsmState::Connected &&
+      !engine_->pinMode(want, nowSec())) {
+    return false;  // above the session's cap: nothing changes
   }
+  cfg_.mode = want;
   return true;  // applied when the next session connects
 }
 
@@ -1867,6 +1880,7 @@ std::string ModemWorker::statusFieldsLocked(bool json) {
        : engine_->turnIss()        ? "ISS"
                                    : "IRS",
        true},
+      {"AUDIO", txSinkDead_ || audioLost_.load() ? "LOST" : "OK", true},
   };
   std::string out;
   if (json) {
