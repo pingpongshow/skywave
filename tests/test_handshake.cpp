@@ -139,7 +139,7 @@ TEST_CASE(every_nak_reason) {
   // Version mismatch.
   {
     CallBody c2 = call;
-    c2.version = 2;
+    c2.version = kProtocolVersion + 1;
     CHECK(reason(B, c2, start) == StartNakReason::VersionMismatch);
   }
   // Family mismatch.
@@ -306,6 +306,49 @@ TEST_CASE(chanmem_seed_clamps_the_responder_view) {
   r = evaluateStart(p, call, start, good);
   CHECK(std::holds_alternative<StartAckBody>(r));
   CHECK_EQ(int(std::get<StartAckBody>(r).finalMode), 6);
+}
+
+// M0-M3 exist only in a session that committed the CSS tier; a START
+// proposing one without it used to be accepted and run a mode this end
+// refuses to use.
+TEST_CASE(css_modes_need_the_css_capability) {
+  auto B = stationB();
+  QualityMeasurement q{12, 0, 0};
+  CallBody call = makeCall(stationA(), "K6XYZ");
+  StartBody start = makeStart(stationA(), *respondToCall(B, call, q), q);
+  auto conflict = [&](const HandshakePolicy& p, const StartBody& s) {
+    auto r = evaluateStart(p, call, s, q);
+    return std::holds_alternative<StartNakBody>(r) &&
+           std::get<StartNakBody>(r).reason ==
+               StartNakReason::CapabilityConflict;
+  };
+  CHECK(!conflict(B, start));
+  StartBody low = start;
+  low.initialMode = 2;
+  CHECK(conflict(B, low));
+  low = start;
+  low.maxMode = 3;
+  CHECK(conflict(B, low));
+  // With the tier committed by both ends it is a normal proposal.
+  B.caps |= kCapCssTier;
+  low = start;
+  low.initialMode = 2;
+  low.caps |= kCapCssTier;
+  CHECK(!conflict(B, low));
+}
+
+TEST_CASE(required_encryption_refuses_a_cleartext_start) {
+  auto B = stationB();
+  QualityMeasurement q{12, 0, 0};
+  CallBody call = makeCall(stationA(), "K6XYZ");
+  StartBody start = makeStart(stationA(), *respondToCall(B, call, q), q);
+  start.caps &= uint16_t(~kCapEncryption);
+  CHECK(std::holds_alternative<StartAckBody>(evaluateStart(B, call, start, q)));
+  B.requireEncryption = true;
+  auto r = evaluateStart(B, call, start, q);
+  CHECK(std::holds_alternative<StartNakBody>(r));
+  CHECK(std::get<StartNakBody>(r).reason ==
+        StartNakReason::EncryptionRequired);
 }
 
 SKYTEST_MAIN

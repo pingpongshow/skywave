@@ -26,6 +26,10 @@ inline constexpr size_t kKexPublicBytes = 32;
 inline constexpr size_t kKexAuthBytes = 16;
 inline constexpr size_t kKexBlobBytes = kKexPublicBytes + kKexAuthBytes;
 inline constexpr size_t kGcmTagBytes = 16;
+// Control-frame MAC: HMAC-SHA256 cut to 8 bytes. A 16-byte GCM tag would
+// push every ACK out of the header codeword's 30-byte piggyback and cost
+// it a payload codeword; at 8 bytes every control frame still fits.
+inline constexpr size_t kControlTagBytes = 8;
 inline constexpr size_t kReplayWindow = 128;
 
 // Handshake context both sides agree on (transcript inputs).
@@ -71,10 +75,16 @@ class CryptoSession {
   // Re-derive directional keys for `epoch`; the previous epoch's keys are
   // kept for the RX grace window (SECURITY.md: skew tolerance 1).
   void setEpoch(uint16_t epoch);
+  // Initiator, rotation announced: also accept frames under `epoch`. The
+  // responder switches before we do, and a frame of its new epoch proves
+  // that it did (see lastRxEpoch) even when its echo was lost.
+  void expectEpoch(uint16_t epoch);
+  // Epoch that the last authenticated frame was protected under.
+  uint16_t lastRxEpoch() const { return lastRxEpoch_; }
   uint16_t epoch() const { return epoch_; }
 
   // --- AEAD framing (5.2) -------------------------------------------------
-  // stream: 0 = ARQ/data space, 1 = voice space. seq48 is the extended
+  // stream: 0 = ARQ/data space, 1 = voice space, 2 = control. seq48 is the extended
   // sequence (caller tracks rollover from the 16-bit wire field).
   // aad = link envelope bytes 0..7. seal returns ciphertext||tag, or an
   // EMPTY vector when no session key is established (never seal under
@@ -83,11 +93,33 @@ class CryptoSession {
                             std::span<const uint8_t> aad,
                             std::span<const uint8_t> plain) const;
   // open tries the current epoch, then (within the grace window) the
-  // previous one. Replay-checked per (direction fixed by role) stream 0;
+  // previous one, then an announced next one. Replay-checked per stream;
   // returns nullopt on tag/replay failure.
   std::optional<std::vector<uint8_t>> open(uint8_t stream, uint64_t seq48,
                                            std::span<const uint8_t> aad,
                                            std::span<const uint8_t> cipher);
+
+  // As open(), but tells an authentic REPEAT apart from a failure: the
+  // sender resends when our ACK is lost, and that repeat must draw an ACK
+  // although its content is never delivered twice. commit = false only
+  // authenticates: the sequence is not marked as seen, for a frame the
+  // caller is about to discard and will need a later copy of.
+  enum class OpenResult { Ok, Replay, AuthFail };
+  OpenResult openFrame(uint8_t stream, uint64_t seq48,
+                       std::span<const uint8_t> aad,
+                       std::span<const uint8_t> cipher,
+                       std::vector<uint8_t>& plain, bool commit = true);
+
+  // --- control frames -----------------------------------------------------
+  // In-session control frames stay readable but carry a MAC over their
+  // envelope, body, epoch and a 48-bit counter of their own (stream 2),
+  // under a key of their own. No nonce is involved. tagControl returns an
+  // EMPTY vector when no session key is established.
+  std::vector<uint8_t> tagControl(uint64_t seq48, std::span<const uint8_t> aad,
+                                  std::span<const uint8_t> body) const;
+  OpenResult checkControl(uint64_t seq48, std::span<const uint8_t> aad,
+                          std::span<const uint8_t> body,
+                          std::span<const uint8_t> tag);
 
   uint32_t replayDrops() const { return replayDrops_; }
   uint64_t framesSealed() const { return framesSealed_; }
@@ -102,6 +134,7 @@ class CryptoSession {
   struct Dir {  // per-direction traffic material
     std::array<uint8_t, 32> key{};
     std::array<uint8_t, 12> nonceBase{};
+    std::array<uint8_t, 32> macKey{};  // control frames
   };
   // False (session left un-established) when the peer's public key is
   // rejected (low-order point): callers must fail the handshake.
@@ -122,8 +155,11 @@ class CryptoSession {
   std::array<uint8_t, 32> master_{};
   uint16_t epoch_ = 1;
   uint16_t prevEpoch_ = 0;
-  Dir tx_, rx_, rxPrev_;
+  uint16_t nextEpoch_ = 0;
+  uint16_t lastRxEpoch_ = 0;
+  Dir tx_, rx_, rxPrev_, rxNext_;
   bool havePrevEpoch_ = false;
+  bool haveNextEpoch_ = false;
   mutable uint64_t framesSealed_ = 0;
   // Replay window (per stream): highest seq48 seen + bitmask of the
   // kReplayWindow frames below it.
@@ -133,7 +169,11 @@ class CryptoSession {
     std::array<uint64_t, kReplayWindow / 64> bits{};
   };
   bool replayCheck(Replay& r, uint64_t seq);
-  Replay replay_[2];
+  // Runs `tryOne(dir, epoch)` over the current epoch, then the previous
+  // (grace window) and the announced next one; records the match.
+  template <typename Fn>
+  bool anyRxEpoch(Fn&& tryOne);
+  Replay replay_[3];  // data, voice, control
   uint32_t replayDrops_ = 0;
 };
 

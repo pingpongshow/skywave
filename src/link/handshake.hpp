@@ -13,7 +13,11 @@
 
 namespace skw {
 
-inline constexpr uint8_t kProtocolVersion = 1;
+// 2: in-session control frames of an encrypted session carry a MAC, burst
+// container entries a retransmission bit, and DATA no redundancy version.
+// Either change stalls a session with a version-1 station, so the
+// handshake refuses it (VersionMismatch) instead.
+inline constexpr uint8_t kProtocolVersion = 2;
 
 // Initial proposals cap at M10: the M11+ high-mode gates (retry ratio,
 // pilot stability, probes) need live traffic that does not exist yet.
@@ -30,6 +34,10 @@ struct HandshakePolicy {
   // attempts onto CSS M0 so a connect can land below the OFDM robust
   // handshake floor.
   bool cssEnable = false;
+  // Refuse any session that would not be encrypted, whichever side called
+  // (SECURITY.md). Off: a peer without encryption gets a cleartext
+  // session, announced by EVT:CRYPTO CLEARTEXT when we asked for more.
+  bool requireEncryption = false;
   // Channel-memory recommendation for this peer/frequency/family
   // (LINK_ADAPTATION.md). When present it CLAMPS the quality-derived
   // proposal - the LOWER of the two wins, on both sides of the

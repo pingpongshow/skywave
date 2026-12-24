@@ -128,7 +128,9 @@ CONNECTED                              CONNECTED
 
 ### `START_ACK` body
 
-- final initial mode (responder may only lower the proposal)
+- final initial mode (responder may only lower the proposal; the
+  initiator clamps the field to its own proposal, and to `M4` or above
+  without the CSS tier)
 - **session max mode**: the lower of the two stations' max-mode caps. It
   binds the whole session: the initiator's AMC climbs no higher, neither
   end may pin above it, and the responder refuses (does not acknowledge)
@@ -138,7 +140,11 @@ CONNECTED                              CONNECTED
 `START_NAK` reasons: family mismatch, version mismatch, capability conflict,
 **auth failure** (encryption was negotiated but the key exchange could not
 complete: no PSK, missing or unauthenticated KEX material),
-**resume-invalid**. The responder sends the reason it actually computed.
+**resume-invalid**, **encryption required** (this end is configured to
+require encryption and the session would not have it,
+[SECURITY.md](SECURITY.md)). A `START` proposing an initial or maximum mode
+below `M4` without `CAP_CSS_TIER` committed is a capability conflict. The
+responder sends the reason it actually computed.
 Only `resume-invalid` is non-fatal: the caller falls back to a clean
 `START` on the same call (see "Reconnecting to a Peer That Lost Its
 Session").
@@ -203,7 +209,8 @@ Moderate on MID):
   the first START retry lands).
 - **Duplicate START re-ack**: a connected responder receiving a duplicate
   START repeats its stored START_ACK verbatim — never re-runs session
-  setup or the KEX.
+  setup or the KEX. A repeated RESUME_REQ is answered the same way with
+  the stored RESUME_ACK.
 - **Call-collision tie-break**: two stations calling each other
   simultaneously resolve deterministically — the lexically greater
   callsign yields and answers as responder.
@@ -225,8 +232,9 @@ no per-frame-type transport exceptions except:
 - `MODE_CHANGE` / `MODE_ACK` executing a **promotion** (OFDM to OFDM) ride
   the **target** mode: the AMC has already judged it viable with margin,
   and a header-only frame that cannot cross there says the data could
-  not either, so the missing `MODE_ACK` holds the promotion. The one
-  re-announcement rides the mode being left. Before 2026-10-15 promotions
+  not either, so a missing `MODE_ACK` delays the promotion. The one
+  re-announcement rides the mode being left; if that goes unanswered as
+  well, the initiator applies the promotion anyway ("mode-change commit"). Before 2026-10-15 promotions
   rode the current mode, so a NARROW `M7 -> M8` step was two robust
   20.7 s frames (the robust header alone is ~20 s there)
 - **mode-control ownership**: the session *initiator* runs the AMC and is
@@ -234,13 +242,19 @@ no per-frame-type transport exceptions except:
   the initiator through ACK/keepalive SNR reports. Two independent
   controllers would collide mid-air (crossing MODE_CHANGEs diverge the
   committed mode). A responder-side `MODE` pin is a *request* riding its
-  ACKs (`rx_flags`, below) that the initiator executes.
+  ACKs (`rx_flags`, below) that the initiator executes. An operator's mode
+  or CP choice made while a `MODE_CHANGE` is unanswered is queued and
+  announced as soon as that exchange settles. A `MODE_CHANGE` below `M4`
+  in a session without the CSS tier is ignored
 - **mode-change commit (2026-09-05)**: a **demotion** is applied by the
   initiator **at the announcement**, not on `MODE_ACK`; the responder
   applies on receiving `MODE_CHANGE` as before, so a lost `MODE_ACK` no
   longer leaves the initiator one rung above the responder for the whole
   retry window with feedback riding the wrong transport. A **promotion**
-  still applies on `MODE_ACK`: its channel is healthy by definition and
+  applies on `MODE_ACK`, or after two announcements without one: the
+  responder applies on receipt, so by then it has almost certainly moved,
+  and staying behind would split the two ends for good. It is not applied
+  at the announcement: its channel is healthy by definition and
   the ACK arrives, while applying early made the initiator run ahead of
   the responder's ARQ window and ACK batching for one announcement's
   propagation (measured as a ~1 s transient on the VHF-FM pipe). The
@@ -282,8 +296,20 @@ Selective-repeat with cumulative base + gap bitmap:
   retransmission and never re-arms the retransmission timer on its own.
   Pre-session frames (`CALL`/`START`…) and connectionless broadcasts carry
   `ack_base = 0` and are excluded
-- retransmissions carry the original sequence number and an incremented
-  HARQ `rv` in the `DATA` body header
+- a retransmission resends the **original link bytes** — sequence number,
+  flags, `ack_base` and body as first sent — so its codewords are identical
+  and the receiver can add their soft bits. (The `DATA` body header used to
+  carry an `rv` byte incremented per resend, which changed the CRC-32 and
+  all the parity: chase never combined two copies of the same codeword.
+  That byte is now reserved, 0.) A repeat is marked outside the codewords,
+  by the PHY header's `retx` bit or, inside a burst container, by bit 15 of
+  the entry's length prefix (lengths fit in 12 bits); the receiver's retry
+  statistics count those marks. Container entries are never soft-combined,
+  so a cleartext one may carry a refreshed `ack_base`; an encrypted one may
+  not. An `ACK` the receiver owes counts as delivered by a `DATA` frame only
+  if that frame's `ack_base` is the current one
+- the sender transmits nothing beyond `oldest unacknowledged + 16`: that is
+  as far as the receiver keeps frames and the bitmap can report them
 
 ### HARQ
 
@@ -302,6 +328,11 @@ seeds the systematic-bit LLRs of the `r1/2` decode with the accumulated
 posteriors from earlier failed attempts. For modes already at `r1/2`
 (`M4–M8`, `M10`), IR degenerates to chase — which is correct behavior, not
 an error.
+
+A frame's identity in the soft-bit store is only the low 8 bits of its
+sequence, so everything held for a frame — at any mode — is dropped when it
+decodes, and again when its sequence number next comes within the sender's
+reach (a late copy of a delivered frame may have failed and been stored).
 
 The receiver keeps soft buffers for up to `window` outstanding codewords in
 robust modes and 2× that in `M8+`.
@@ -396,6 +427,12 @@ against a peer that keeps no state — it is the two-generals problem.
 The design choice here is to prefer a bounded, reported repeat over
 silent loss.
 
+The queue belongs to the station it was submitted for. If the next session
+is with a **different** station, what is left of it is discarded, reported
+as `EVT:STREAM_DISCARD <bytes>` (compressed size, approximate); bytes
+submitted while that station is being called are held apart and sent to it.
+A call that never comes up leaves the paused session as it was.
+
 ### Turn-Taking
 
 Every connected session runs turn-taking (until the legacy occupancy-gate
@@ -433,9 +470,17 @@ TX frequency (every session used to run as id 0, so another pair's DISC
 or ACK on the channel was acted on). Handshake frames are state-gated:
 CALL_ACK only while Calling; START_ACK, RESUME_ACK and START_NAK only
 while awaiting them and with our id; a CALL from a third station is
-ignored while busy. A peer MASK_UPDATE excluding more carriers than our
+ignored while busy. The same holds for evidence: only frames of our own
+peer move the SNR report the ladder steers on, the TX frequency, the
+channel statistics and the idle clock; another station's CQ or broadcast is
+heard and changes nothing. In an encrypted session every in-session frame
+is also authenticated before anything acts on it
+([SECURITY.md](SECURITY.md)). A peer MASK_UPDATE excluding more carriers than our
 own detector ever proposes (30%) is refused, and the PHY ignores any mask
-leaving under half the carriers.
+leaving under half the carriers. The peer applies a MASK_UPDATE on
+receipt, so when its MASK_ACK is lost it already transmits masked: the
+receiver keeps up to three unconfirmed masks, tries them on a payload that
+failed under the current one, and adopts the one that decodes.
 
 **Poll.** The ISS sends a window of bursts back to back and listens only
 after the last, so it marks that burst with the PHY header's `poll` bit
@@ -493,7 +538,17 @@ The epoch makes retried grants idempotent at the receiver.
 believing they hold the ISS role, receiving a `DATA` frame while holding
 ISS resolves it deterministically: the **responder yields**, the
 initiator holds. Crossing grants (both ends yielding at once) cancel the
-receiver's own outstanding grant when a grant is accepted.
+receiver's own outstanding grant when a grant is accepted. If both ends
+believe they are listening, a break request reveals it (only a listener
+sends one): an **initiator** that hears it while listening, with no grant
+of its own outstanding, takes the role at once and hands it over if it has
+nothing to send.
+
+A responder that holds the role, has data and makes no progress for two
+handoff intervals (≥ 12 s) hands it back. The interval counts only time
+with data waiting: measured from the last progress alone, any pause in the
+traffic looked like failure, and the first new message gave the turn to an
+initiator with nothing to send.
 
 **What stays physical.** The scheduler replaces occupancy sensing for
 DATA arbitration only. Unchanged: at most one burst in the TX path at a
@@ -664,7 +719,11 @@ metadata only.
 
 ## Version and Compatibility Rules
 
-- `version` (PHY header) gates parsing; mismatched majors `START_NAK`
+- `version` (PHY header, 1) gates parsing
+- the protocol version in `CALL` must match, else `START_NAK(version)`. It
+  is **2** since retransmissions became byte-identical (`retx`, container
+  bit 15) and control frames of encrypted sessions carry a MAC: with a
+  version-1 station those would fail silently in mid-session
 - unknown frame types are ignored (logged), never fatal
 - reserved capability bits must be 0: a handshake frame carrying one is
   rejected (both ends run the same build; there is no compatibility with

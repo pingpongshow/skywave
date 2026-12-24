@@ -108,6 +108,7 @@ int main() {
                 "connect, no crash\n", simSec);
   }
 
+  bool phase2 = false;
   // ---- Phase 2: session survives a jammer --------------------------------
   {
     World w(24.0, 9);
@@ -135,21 +136,23 @@ int main() {
       w.round();
     }
     if (w.b.dataAcc != blob) {
-      // KNOWN LIMITATION (ROADMAP, MAC-timing phase): the half-duplex
-      // LBT reads a CONTINUOUS in-band jammer as a busy channel and
-      // holds; only the anti-starvation backstop trickles bursts, and
-      // the receiver-side ACK path is throttled the same way, so a
-      // jammed-but-workable link moves little to no data. The fix is
-      // busy-SOURCE discrimination (decodable peer burst vs noise),
-      // scoped with the deep-tier MAC timing work. Phase 2 therefore
-      // REPORTS but does not fail while that phase is open.
+      // The half-duplex LBT reads a CONTINUOUS in-band jammer as a busy
+      // channel and holds; if only the anti-starvation backstop trickles
+      // bursts, a jammed-but-workable link moves little or no data
+      // (ROADMAP, MAC-timing phase). That is a failure and is reported as
+      // one: the summary line used to say MONKEY PASS either way.
       std::printf("MONKEY phase2 LIMITATION: jammed transfer %zu/%zu B "
                   "(LBT holds against a continuous jammer - see ROADMAP)\n",
                   w.b.dataAcc.size(), blob.size());
     } else {
+      phase2 = true;
       std::printf("MONKEY phase2 PASS: 3 KiB byte-exact through a "
                   "tone+noise jammer\n");
     }
+  }
+  if (!phase2) {
+    std::printf("MONKEY FAIL: phase1 passed, phase2 did not\n");
+    return 1;
   }
   std::printf("MONKEY PASS\n");
   return 0;

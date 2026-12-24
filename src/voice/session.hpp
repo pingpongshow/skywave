@@ -128,6 +128,9 @@ class JitterBuffer {
   int depthMs() const { return int(buf_.size() * 1000 / 8000); }
   bool primed() const { return primed_; }
   uint32_t underruns() const { return underruns_; }
+  // The talkspurt is over: play out what is held even below the target
+  // depth, since nothing more is coming to reach it.
+  void endOfSpurt();
   void reset();
 
  private:

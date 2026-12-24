@@ -35,8 +35,20 @@ peers advertise the encryption capability:
    `K_i2r = HKDF(K_master, "i2r" || epoch)`, `K_r2i = HKDF(K_master, "r2i" || epoch)`
 
 Transcript = both callsigns, family, capability bitmaps, both ephemeral
-publics. Auth failure → `START_NAK(auth)`; the link never silently falls
-back to cleartext when encryption was requested.
+publics. Auth failure → `START_NAK(auth)`: once both ends have advertised
+encryption, a session that cannot complete the exchange is refused, not
+continued in cleartext.
+
+**Cleartext fallback.** If the peer does *not* advertise encryption, the
+session comes up unencrypted by default. The end that asked for encryption
+emits `EVT:CRYPTO CLEARTEXT` (and a `WARN`) every time. Capability bits are
+exchanged before any key exists, so an active attacker can strip the bit
+from `CALL_ACK` and cause exactly this. The policy field
+`requireEncryption` closes it: either end then refuses any session that is
+not encrypted — the caller before sending `START`, the responder with
+`START_NAK(encryption required)` — with `EVT:CRYPTO REQUIRED` at the end
+that refused, and no user data sent. It also refuses `RESUME`, which only
+ever continues a cleartext session.
 
 A `START` retry resends the first attempt's ephemeral public (the
 responder re-acks a duplicate `START` with its stored `START_ACK`, which
@@ -55,15 +67,23 @@ Applied in the payload pipeline after compression, before segmentation:
   || seq:u48)` where `stream` is `0` for the ARQ/data space and `1` for the
   voice-stream space (the two sequence spaces are independent —
   [PROTOCOL.md](PROTOCOL.md) — so the stream id is required for nonce
-  uniqueness); `nonce_base_dir` derived per direction from HKDF; each 48-bit
+  uniqueness; `2` numbers control frames, which use no nonce, below);
+  `nonce_base_dir` derived per direction from HKDF; each 48-bit
   extended sequence is maintained by both sides from its 16-bit wire
   sequence + rollover tracking — **no nonce bytes on the wire**
 - AAD: link envelope bytes 0–7 (type, flags, session, sequence) — header
   tampering breaks authentication
 - per-frame overhead: **16 bytes** (tag only)
-- replay: 128-frame sliding window per direction; duplicates and
-  out-of-window frames are dropped (counted inside the crypto session for
-  the tests; not reported on the control port)
+- replay: 128-frame sliding window per direction and stream; duplicates and
+  out-of-window frames are never delivered (counted inside the crypto
+  session for the tests; not reported on the control port). An
+  **authentic** `DATA` repeat still draws an `ACK`: it means ours was lost,
+  and dropping it silently made the sender retry until it gave the session
+  up. An attacker replaying a recording gains one `ACK` transmission
+- a `DATA` frame beyond the ARQ window is authenticated but **not** marked
+  as seen, because the ARQ discards it and needs a later copy
+- the tag is part of the frame budget: segments and voice units are cut 16
+  bytes shorter so a burst keeps its codeword count
 - **the epoch is a nonce field**, so a frame accepted through the
   rotation grace window must be opened with the previous epoch *number*
   as well as the previous key — swapping the key alone produces a wrong
@@ -73,7 +93,7 @@ Applied in the payload pipeline after compression, before segmentation:
   re-sealing the same sequence (same nonce) over a plaintext whose `rv`
   and `ack_base` had moved was an AES-GCM nonce reuse (fixed 2026-10-16).
   Only after an epoch change is a frame re-sealed - a new key is a new
-  nonce space. HARQ chase combining across attempts is unaffected
+  nonce space. Cleartext sessions follow the same rule, for HARQ
 - the 48-bit sequence extension keeps a **separate high-water mark per
   stream** (data, voice): the two counters are independent
 - a cleartext `DATA` frame inside an encrypted session (and an encrypted
@@ -84,6 +104,26 @@ Encrypted frames set envelope flag bit 1. Handshake and broadcast frames
 (`CALL`, `CQ`, `BEACON`, `BCAST_DATA`) are never encrypted; `DATA`,
 `VOICE_DATA`, and file transfer always are once the session established
 crypto.
+
+### Control frames
+
+In an encrypted session every in-session control frame (`ACK`,
+`MODE_CHANGE`, `MASK_UPDATE`, `KEY_UPDATE`, `TURN_GRANT`, `KEEPALIVE`,
+`PROBE`, `DISC`, voice control, and their replies) is authenticated. It
+stays readable — a monitor still shows it — and carries an 8-byte MAC:
+
+- `HMAC-SHA256(K_mac, 2 || epoch:u16 || seq:u48 || envelope[0..7] || body)`,
+  truncated to 8 bytes; `K_mac_i2r = HKDF(K_master, "mir" || epoch)`,
+  `K_mac_r2i = HKDF(K_master, "mri" || epoch)`, separate from the AEAD keys
+- `seq` is a counter of its own, sent in the envelope sequence field, with
+  its own 48-bit extension and 128-frame replay window
+- a MAC rather than GCM: no nonce is spent, and at 8 bytes an `ACK` still
+  fits the header codeword (a 16-byte tag would add a payload codeword to
+  every `ACK`). A forger's chance is 2^-64 per transmitted frame
+- authentication comes first: a frame that fails, repeats, or has no MAC is
+  dropped before it can touch the ARQ, a timer, the TX frequency or the
+  session state. A `DISC_ACK` that outlives the session is sealed before
+  the keys are wiped
 
 ## Epochs and Rotation
 
@@ -98,6 +138,10 @@ crypto.
   timeouts). The responder resolves the low byte to the epoch just above
   its own (255 -> 256), and re-echoes a repeat of its current epoch. Both
   sides derive the new directional keys from `K_master` and the epoch
+- `KEY_UPDATE` is authenticated like all control, so a forged or recorded
+  one changes nothing. While its update is unanswered the initiator also
+  accepts frames of the announced epoch, and the first such frame counts as
+  the echo: only the responder can have made it, and only after switching
 - the frame-count trigger counts frames sealed **since the last
   rotation**
 - max tolerated epoch skew: 1 (grace window only)
@@ -147,4 +191,15 @@ crypto.
 - no anonymity: callsigns are cleartext by design (and by regulation)
 - PSK compromise allows active MITM of *future* sessions (auth is
   PSK-rooted); PFS protects past traffic only
+- **handshake frames are not authenticated** beyond the KEX itself. Without
+  `requireEncryption` a stripped capability bit yields a cleartext session
+  (announced, see above). A forged `CALL_ACK`, `START_NAK` or `CALL` can make
+  a connect attempt fail, and a forged `CALL` under the peer's callsign can
+  drop a live session: denial of service, which jamming achieves as well
+- **the PHY header is not authenticated**: mode, length, `poll` and `retx`
+  can be forged. A burst with a forged header and a broken payload can draw
+  a NAK, count as a lost frame in the mode ladder, and keep the idle clock
+  running; it cannot deliver or acknowledge anything
+- broadcasts (`CQ`, `BEACON`, `BCAST_DATA`, `BCAST_VOICE`) are neither
+  encrypted nor authenticated
 - no multi-party/group keying in v1; one PSK per station pair

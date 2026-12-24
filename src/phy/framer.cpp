@@ -120,6 +120,7 @@ PhyHeader headerFor(const TxFrameParams& p) {
     h.cssHeaderCopies = p.cssHeaderCopies == 1 ? 1 : 2;
   }
   h.poll = p.poll;
+  h.retx = p.retx;
   return h;
 }
 
@@ -163,7 +164,8 @@ void packPhyHeader(const PhyHeader& h, uint8_t out[kPhyHeaderBytes]) {
   w.put(h.seqLow, 8);
   w.put(h.cssHeaderCopies == 1 ? 1u : 0u, 1);  // CSS single-header layout
   w.put(h.poll ? 1u : 0u, 1);
-  w.put(0, 4);  // pad to 56 bits = 7 bytes
+  w.put(h.retx ? 1u : 0u, 1);
+  w.put(0, 3);  // pad to 56 bits = 7 bytes
   uint16_t crc = crc16({w.bytes.data(), w.bytes.size()});
   w.put(crc, 16);
   std::copy(w.bytes.begin(), w.bytes.end(), out);
@@ -188,6 +190,7 @@ std::optional<PhyHeader> parsePhyHeader(std::span<const uint8_t> bytes) {
   h.seqLow = uint8_t(r.get(8));
   h.cssHeaderCopies = r.get(1) ? 1 : 2;
   h.poll = r.get(1) != 0;
+  h.retx = r.get(1) != 0;
   // A CRC-16 pass is no guarantee of sane fields (any station can send a
   // well-formed header, and 1 in 65536 noise headers passes): every field
   // that indexes a table is range-checked here, once, for all callers.

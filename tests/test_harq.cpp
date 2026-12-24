@@ -180,4 +180,45 @@ TEST_CASE(ir_beats_chase_for_high_rate_modes) {
   CHECK(ir >= trials - 2);
 }
 
+// A frame identity is only 8 bits of sequence, so nothing may stay behind
+// once the frame has decoded - including what was stored for it at another
+// mode, which decode success used to leave for the frame 256 later.
+TEST_CASE(harq_forgets_a_frame_decoded_at_another_mode) {
+  std::vector<uint8_t> payload(150);
+  for (size_t i = 0; i < payload.size(); ++i) payload[i] = uint8_t(i * 29 + 5);
+  HarqChase harq;
+  auto receive = [&](int mode, double snrDb) {
+    TxFrameParams tp;
+    tp.family = Family::Wide;
+    tp.sig = ChirpSig::Fast;
+    tp.mode = mode;
+    tp.frameType = uint8_t(6);
+    tp.seqLow = 0x42;
+    tp.payload = payload;
+    auto frame = buildFrameBaseband(tp);
+    std::vector<cfloat> x(2000, cfloat(0, 0));
+    x.insert(x.end(), frame.begin(), frame.end());
+    x.insert(x.end(), 2500, cfloat(0, 0));
+    ChansimParams cp;
+    cp.fading = false;
+    cp.snr3kDb = snrDb;
+    cp.seed = 6100;
+    auto r = receiveFrame(Family::Wide, Chansim::run(cp, x), nullptr, &harq);
+    return r && r->payloadOk;
+  };
+  CHECK(!receive(12, floorDb(Family::Wide, 12) - 5.0));
+  CHECK(harq.entries() > 0);
+  CHECK(receive(8, 30.0));
+  CHECK_EQ(int(harq.entries()), 0);
+
+  // dropFrame is exact: other sequences and types stay.
+  std::vector<float> v(10, 0.5f);
+  harq.combine(HarqChase::frameKey(6, 1, 8, 150, 0), v);
+  harq.combine(HarqChase::frameKey(6, 1, 10, 90, 1), v);
+  harq.combine(HarqChase::frameKey(6, 2, 8, 150, 0), v);
+  harq.combine(HarqChase::frameKey(7, 1, 8, 150, 0), v);
+  harq.dropFrame(6, 1);
+  CHECK_EQ(int(harq.entries()), 2);
+}
+
 SKYTEST_MAIN

@@ -11,6 +11,8 @@
 
 #include "crypto/session.hpp"
 #include "link/engine.hpp"
+#include "phy/framer.hpp"
+#include "phy/receiver.hpp"
 #include "sim/chansim.hpp"
 #include "skytest.hpp"
 
@@ -417,6 +419,334 @@ TEST_CASE(crypto_peer_without_capability_stays_cleartext) {
     got.insert(got.end(), d.begin(), d.end());
   }
   CHECK(got == msg);
+}
+
+// The same sequence number under two epochs: keys and nonce field both
+// change, so the ciphertexts share nothing.
+TEST_CASE(crypto_same_sequence_differs_between_epochs) {
+  CryptoSession i, r;
+  CHECK(handshake(i, r, testPsk(), testPsk()));
+  const std::vector<uint8_t> aad(8, 0);
+  const std::vector<uint8_t> msg(32, 0xAB);
+  const auto c1 = i.seal(0, 20, aad, msg);
+  const auto t1 = i.tagControl(20, aad, msg);
+  i.setEpoch(2);
+  const auto c2 = i.seal(0, 20, aad, msg);
+  const auto t2 = i.tagControl(20, aad, msg);
+  CHECK(c1 != c2);
+  CHECK(t1 != t2);
+}
+
+// Authenticating without committing leaves a frame acceptable later, and an
+// authentic repeat is told apart from a forgery.
+TEST_CASE(crypto_open_tells_replay_from_forgery) {
+  using R = CryptoSession::OpenResult;
+  CryptoSession i, r;
+  CHECK(handshake(i, r, testPsk(), testPsk()));
+  const std::vector<uint8_t> aad(8, 0), msg(32, 0xAB);
+  const auto c = i.seal(0, 3, aad, msg);
+  std::vector<uint8_t> plain;
+  CHECK(r.openFrame(0, 3, aad, c, plain, /*commit=*/false) == R::Ok);
+  CHECK(r.openFrame(0, 3, aad, c, plain) == R::Ok);
+  CHECK(plain == msg);
+  CHECK(r.openFrame(0, 3, aad, c, plain) == R::Replay);
+  auto bad = c;
+  bad[0] ^= 1;
+  CHECK(r.openFrame(0, 3, aad, bad, plain) == R::AuthFail);
+}
+
+TEST_CASE(crypto_control_mac) {
+  using R = CryptoSession::OpenResult;
+  CryptoSession i, r;
+  const std::vector<uint8_t> aad(8, 0), body = {2};
+  CHECK(i.tagControl(1, aad, body).empty());  // no key, no tag
+  CHECK(handshake(i, r, testPsk(), testPsk()));
+  const auto t = i.tagControl(1, aad, body);
+  CHECK_EQ(int(t.size()), int(kControlTagBytes));
+  const std::vector<uint8_t> other = {3};
+  CHECK(r.checkControl(1, aad, other, t) == R::AuthFail);
+  CHECK(r.checkControl(2, aad, body, t) == R::AuthFail);
+  CHECK(i.checkControl(1, aad, body, t) == R::AuthFail);  // reflected
+  CHECK(r.checkControl(1, aad, body, t) == R::Ok);
+  CHECK(r.checkControl(1, aad, body, t) == R::Replay);
+  // A frame of the announced next epoch is accepted, and recognised.
+  i.expectEpoch(2);
+  r.setEpoch(2);
+  const auto echo = r.tagControl(1, aad, body);
+  CHECK(i.checkControl(1, aad, body, echo) == R::Ok);
+  CHECK_EQ(int(i.lastRxEpoch()), 2);
+  CHECK_EQ(int(i.epoch()), 1);
+}
+
+namespace {
+
+std::vector<cfloat> padded(const std::vector<cfloat>& burst) {
+  std::vector<cfloat> x(1500, cfloat(0, 0));
+  x.insert(x.end(), burst.begin(), burst.end());
+  x.insert(x.end(), 2000, cfloat(0, 0));
+  return x;
+}
+
+PhyHeader headerOf(const std::vector<cfloat>& burst) {
+  auto r = receiveFrame(Family::Wide, padded(burst));
+  return r ? r->header : PhyHeader{};
+}
+
+// An in-session control frame as an outsider can make it: right session
+// id, no key.
+std::vector<cfloat> forged(uint16_t sessionId, LinkType t,
+                           std::vector<uint8_t> body, uint8_t flags = 0) {
+  LinkEnvelope env;
+  env.type = t;
+  env.sessionId = sessionId;
+  env.sequence = 500;
+  env.flags = flags;
+  const auto raw = packFrame(env, body);
+  TxFrameParams tp;
+  tp.family = Family::Wide;
+  tp.sig = ChirpSig::Robust;
+  tp.mode = 4;
+  tp.frameType = uint8_t(t);
+  tp.payload = raw;
+  return padded(buildFrameBaseband(tp));
+}
+
+bool hasEvent(LinkEngine& e, const std::string& want) {
+  bool yes = false;
+  for (const auto& s : e.takeEvents()) yes |= s == want;
+  return yes;
+}
+
+}  // namespace
+
+// Control frames were not authenticated: anybody who heard one session id
+// could end the session, move its mode, or - with a KEY_UPDATE - put the
+// two ends on different keys for good.
+TEST_CASE(crypto_forged_control_frames_are_ignored) {
+  CryptoPair p(true, true);
+  CHECK(p.connect());
+  const uint16_t sid = p.a.sessionId();
+  const int mode = p.b.sessionMode();
+  const uint8_t target = uint8_t(mode == 5 ? 6 : 5);
+  for (LinkEngine* e : {&p.a, &p.b}) {
+    for (int flagged = 0; flagged < 2; ++flagged) {
+      std::vector<uint8_t> tag(flagged ? kControlTagBytes : 0, 0x77);
+      auto with = [&](std::vector<uint8_t> b) {
+        b.insert(b.end(), tag.begin(), tag.end());
+        return b;
+      };
+      e->rxBurst(forged(sid, LinkType::KeyUpdate, with(KeyUpdateBody{2}.pack())),
+                 p.now);
+      e->rxBurst(forged(sid, LinkType::ModeChange,
+                        with(ModeChangeBody{target, 1, 9}.pack())), p.now);
+      e->rxBurst(forged(sid, LinkType::Disc, with(DiscBody{}.pack())), p.now);
+      e->rxBurst(forged(sid, LinkType::DiscAck, with({})), p.now);
+      e->rxBurst(forged(sid, LinkType::Data, with({0, 'x'})), p.now);
+    }
+    CHECK(e->state() == FsmState::Connected);
+    CHECK_EQ(int(e->cryptoEpoch()), 1);
+    CHECK_EQ(e->sessionMode(), mode);
+  }
+  const auto blob = noise(2000, 5);
+  p.a.sendData(blob);
+  std::vector<uint8_t> got;
+  for (int i = 0; i < 2000 && got.size() < blob.size(); ++i) {
+    p.step();
+    auto d = p.b.takeReceivedData();
+    got.insert(got.end(), d.begin(), d.end());
+  }
+  CHECK(got == blob);
+}
+
+// A recorded KEY_UPDATE played back later must not turn the epoch back, and
+// a lost echo must not stop the data.
+TEST_CASE(crypto_replayed_key_update_and_lost_echo) {
+  CryptoPair p(true, true);
+  CHECK(p.connect());
+  for (int i = 0; i < 40; ++i) p.step();
+  CHECK(p.a.rotateKeys(p.now));
+  std::optional<std::vector<cfloat>> update;
+  for (int i = 0; i < 40 && !update; ++i) {
+    update = p.a.tick(p.now);
+    p.now += 0.5;
+  }
+  CHECK(update.has_value());
+  CHECK_EQ(int(headerOf(*update).frameType), int(LinkType::KeyUpdate));
+  p.b.rxBurst(padded(*update), p.now);
+  CHECK_EQ(int(p.b.cryptoEpoch()), 2);
+  // The echo is lost.
+  bool lost = false;
+  for (int i = 0; i < 40 && !lost; ++i) {
+    auto burst = p.b.tick(p.now);
+    lost = burst && headerOf(*burst).frameType == uint8_t(LinkType::KeyUpdate);
+    p.now += 0.5;
+  }
+  CHECK(lost);
+  CHECK_EQ(int(p.a.cryptoEpoch()), 1);
+  // Any frame of B's new epoch completes the rotation at A.
+  const auto blob = noise(3000, 6);
+  p.b.sendData(blob);
+  std::vector<uint8_t> got;
+  for (int i = 0; i < 3000 && got.size() < blob.size(); ++i) {
+    p.step();
+    auto d = p.a.takeReceivedData();
+    got.insert(got.end(), d.begin(), d.end());
+  }
+  CHECK(got == blob);
+  CHECK_EQ(int(p.a.cryptoEpoch()), 2);
+  CHECK(p.a.rotateKeys(p.now));
+  for (int i = 0; i < 400 && p.a.cryptoEpoch() != 3; ++i) p.step();
+  CHECK_EQ(int(p.a.cryptoEpoch()), 3);
+  CHECK_EQ(int(p.b.cryptoEpoch()), 3);
+  p.b.rxBurst(padded(*update), p.now);  // the recording
+  CHECK_EQ(int(p.b.cryptoEpoch()), 3);
+  CHECK(p.b.state() == FsmState::Connected);
+}
+
+// A lost ACK makes the sender repeat a frame the receiver already opened.
+// The replay check dropped that repeat without a word, so no ACK ever
+// followed and the sender retried until it gave the session up.
+TEST_CASE(crypto_repeat_after_lost_ack_is_acknowledged) {
+  CryptoPair p(true, true);
+  CHECK(p.connect());
+  for (int i = 0; i < 40; ++i) p.step();
+  const auto msg = noise(60, 8);
+  p.a.sendData(msg);
+  std::vector<uint8_t> got;
+  std::vector<uint8_t> first, second;
+  int copies = 0;
+  bool retxFlag = false;
+  // B is not heard until A has sent the frame twice.
+  for (int i = 0; i < 4000 && copies < 2; ++i) {
+    auto bA = p.a.tick(p.now);
+    auto bB = p.b.tick(p.now);
+    if (bA) {
+      auto r = receiveFrame(Family::Wide, padded(*bA));
+      if (r && r->header.frameType == uint8_t(LinkType::Data)) {
+        ++copies;
+        (copies == 1 ? first : second) = r->payload;
+        retxFlag = r->header.retx;
+        CHECK_EQ(int(r->header.retx), copies == 2 ? 1 : 0);
+      }
+      p.b.rxBurst(padded(*bA), p.now);
+    }
+    auto d = p.b.takeReceivedData();
+    got.insert(got.end(), d.begin(), d.end());
+    p.now += 0.05 + (bA ? double(bA->size()) / kFsBaseband : 0.0) +
+             (bB ? double(bB->size()) / kFsBaseband : 0.0);
+  }
+  CHECK_EQ(copies, 2);
+  CHECK(retxFlag);
+  CHECK(first == second);
+  CHECK(got == msg);
+  int more = 0;
+  for (int i = 0; i < 200 && !p.a.idleClean(); ++i) {
+    p.step();
+    ++more;
+  }
+  std::printf("repeat acknowledged after %d steps\n", more);
+  CHECK(p.a.idleClean());
+  CHECK(p.a.state() == FsmState::Connected);
+  CHECK(p.b.takeReceivedData().empty());  // delivered once
+}
+
+// The tag was missing from the frame budget: every encrypted burst spilled
+// into one more codeword than its mode was planned for.
+TEST_CASE(crypto_tag_is_part_of_the_frame_budget) {
+  auto longestBurst = [](bool encrypted) {
+    CryptoPair p(encrypted, encrypted, encrypted);
+    CHECK(p.connect());
+    CHECK_EQ(int(p.a.cryptoActive()), int(encrypted));
+    CHECK(p.a.pinMode(10, p.now));
+    for (int i = 0; i < 60 && p.b.sessionMode() != 10; ++i) p.step();
+    const auto blob = noise(16 * 1024, 9);
+    p.a.sendData(blob);
+    size_t longest = 0, got = 0;
+    for (int i = 0; i < 3000 && got < blob.size(); ++i) {
+      auto bA = p.a.tick(p.now);
+      auto bB = p.b.tick(p.now);
+      if (bA) {
+        longest = std::max(longest, bA->size());
+        p.b.rxBurst(padded(*bA), p.now);
+      }
+      if (bB) p.a.rxBurst(padded(*bB), p.now);
+      got += p.b.takeReceivedData().size();
+      p.now += 0.05 + (bA ? double(bA->size()) / kFsBaseband : 0.0) +
+               (bB ? double(bB->size()) / kFsBaseband : 0.0);
+    }
+    CHECK_EQ(int(got), int(blob.size()));
+    return longest;
+  };
+  const size_t clear = longestBurst(false), sealed = longestBurst(true);
+  std::printf("longest M10 burst: %zu samples clear, %zu encrypted\n", clear,
+              sealed);
+  CHECK_EQ(int(sealed), int(clear));
+}
+
+// Different keys at the two ends: refused as AuthFailed, never connected.
+TEST_CASE(crypto_wrong_psk_refuses_session) {
+  CryptoPair p(true, true);
+  auto cb = CryptoPair::mk("K6XYZ", true, true);
+  cb.psk[7] ^= 0x10;
+  p.b = LinkEngine(std::move(cb));
+  p.a.connectTo("K6XYZ", p.now);
+  bool everUp = false;
+  for (int i = 0; i < 400; ++i) {
+    p.step();
+    everUp |= p.a.state() == FsmState::Connected ||
+              p.b.state() == FsmState::Connected;
+  }
+  CHECK(!everUp);
+  CHECK(p.a.lastRefusal() == StartNakReason::AuthFailed);
+  CHECK(!p.a.cryptoActive());
+  CHECK(!p.b.cryptoActive());
+}
+
+// Falling back to cleartext is allowed by default, but never unannounced.
+TEST_CASE(crypto_cleartext_session_is_announced) {
+  CryptoPair p(true, false, /*bWants=*/false);
+  CHECK(p.connect());
+  CHECK(!p.a.cryptoActive());
+  CHECK(hasEvent(p.a, "EVT:CRYPTO CLEARTEXT"));
+  CHECK(!hasEvent(p.b, "EVT:CRYPTO CLEARTEXT"));  // it never asked for more
+  CryptoPair q(true, true);
+  CHECK(q.connect());
+  CHECK(!hasEvent(q.a, "EVT:CRYPTO CLEARTEXT"));
+}
+
+// requireEncryption, on either side: no session and no user data.
+TEST_CASE(crypto_required_refuses_cleartext) {
+  for (const bool callerRequires : {true, false}) {
+    CryptoPair p(callerRequires, !callerRequires, !callerRequires);
+    auto strict = CryptoPair::mk(callerRequires ? "W1AW" : "K6XYZ", true, true);
+    strict.policy.requireEncryption = true;
+    (callerRequires ? p.a : p.b) = LinkEngine(std::move(strict));
+    if (!callerRequires) {
+      p.a = LinkEngine(CryptoPair::mk("W1AW", false, false));
+    }
+    p.a.connectTo("K6XYZ", p.now);
+    p.a.sendData(noise(40, 3));
+    bool everUp = false;
+    for (int i = 0; i < 400; ++i) {
+      p.step();
+      everUp |= p.a.state() == FsmState::Connected ||
+                p.b.state() == FsmState::Connected;
+    }
+    CHECK(!everUp);
+    CHECK(p.b.takeReceivedData().empty());
+    CHECK(p.a.lastRefusal() == StartNakReason::EncryptionRequired);
+    CHECK(p.a.lastDiscCause() == FsmDiscCause::StartNak);
+    CHECK(hasEvent(callerRequires ? p.a : p.b, "EVT:CRYPTO REQUIRED"));
+  }
+  // Both able: it connects, encrypted.
+  CryptoPair ok(true, true);
+  for (auto* e : {&ok.a, &ok.b}) {
+    auto c = CryptoPair::mk(e == &ok.a ? "W1AW" : "K6XYZ", true, true);
+    c.policy.requireEncryption = true;
+    *e = LinkEngine(std::move(c));
+  }
+  CHECK(ok.connect());
+  CHECK(ok.a.cryptoActive());
 }
 
 SKYTEST_MAIN

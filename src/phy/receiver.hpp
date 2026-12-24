@@ -36,7 +36,15 @@ class HarqChase {
   // transmissions now combined (>= 1).
   int combine(uint64_t key, std::vector<float>& llr);
   void onDecodeSuccess(uint64_t key) { store_.erase(key); }
-  void clear() { store_.clear(); }
+  // Forget everything held for one frame identity, whatever mode or
+  // length it was heard at. The identity is only the low 8 bits of the
+  // sequence, so an entry that outlives its frame would be combined with
+  // the unrelated frame 256 sequences later.
+  void dropFrame(uint8_t frameType, uint8_t seqLow);
+  void clear() {
+    store_.clear();
+    priors_.clear();
+  }
   size_t entries() const { return store_.size(); }
 
   static uint64_t frameKey(uint8_t frameType, uint8_t seqLow, uint8_t mode,

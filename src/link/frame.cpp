@@ -221,7 +221,7 @@ std::vector<uint8_t> StartNakBody::pack() const {
 std::optional<StartNakBody> StartNakBody::parse(std::span<const uint8_t> b) {
   if (b.size() != 1) return std::nullopt;
   if (b[0] < uint8_t(StartNakReason::FamilyMismatch) ||
-      b[0] > uint8_t(StartNakReason::ResumeInvalid)) {
+      b[0] > uint8_t(StartNakReason::EncryptionRequired)) {
     return std::nullopt;
   }
   return StartNakBody{StartNakReason(b[0])};

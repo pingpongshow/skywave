@@ -123,6 +123,9 @@ enum class StartNakReason : uint8_t {
   // RESUME_REQ rejected (bad/expired token): the initiator falls back
   // to a clean START in place - never a session failure.
   ResumeInvalid = 5,
+  // This end is configured to require encryption and the session would
+  // not have it (HandshakePolicy::requireEncryption).
+  EncryptionRequired = 6,
 };
 
 // Capability bitmap (u16). Bits 5 and 8-15 reserved, must be 0.
@@ -186,8 +189,11 @@ struct StartNakBody {
   static std::optional<StartNakBody> parse(std::span<const uint8_t> b);
 };
 
-// DATA: HARQ redundancy version + opaque payload (service tag is a proto-
-// layer concern inside the payload).
+// DATA: reserved byte (always 0) + opaque payload. The byte was the HARQ
+// redundancy version, bumped per resend - which changed the CRC and every
+// parity bit, so no two copies could be combined. A repeat is now flagged
+// outside the codewords (PhyHeader::retx, kContainerRetxBit).
+// (The service tag is a proto-layer concern inside the payload.)
 struct DataBody {
   uint8_t rv = 0;
   std::vector<uint8_t> payload;
@@ -224,6 +230,11 @@ struct AckBody {
   static std::optional<AckBody> parse(std::span<const uint8_t> b);
 };
 inline constexpr size_t kAckBodyBytes = 7;
+
+// Burst container entry prefix (u16le): entry length in the low 12 bits
+// (kMaxPhyPayloadBytes), this flag for a retransmitted frame.
+inline constexpr uint16_t kContainerRetxBit = 0x8000;
+inline constexpr uint16_t kContainerLenMask = 0x0FFF;
 
 struct ModeChangeBody {
   uint8_t targetMode = 4;

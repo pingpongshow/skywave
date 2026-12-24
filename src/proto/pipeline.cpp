@@ -50,12 +50,13 @@ int payloadCodewordCount(size_t phyPayloadBytes, int mode) {
   return count;
 }
 
-size_t dataPayloadBudget(int mode, int framesPerBurst, int codewordsTarget) {
+size_t dataPayloadBudget(int mode, int framesPerBurst, int codewordsTarget,
+                         size_t sealBytes) {
   // PHY payload length as a function of the per-frame DATA payload size:
   // solo frame = envelope + rv + payload + CRC; container entries add a
   // u16 length prefix each (engine burst container, PHY frameType 62).
   static_assert(dataFrameOverhead(1) == kFrameOverhead + 1);
-  const size_t perFrame = dataFrameOverhead(framesPerBurst);
+  const size_t perFrame = dataFrameOverhead(framesPerBurst, sealBytes);
   const bool css = kModes[size_t(mode)].waveform == Waveform::Css;
   size_t best = 1;
   for (size_t p = 1;; ++p) {

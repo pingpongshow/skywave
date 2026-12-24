@@ -144,7 +144,8 @@ TEST_CASE(body_round_trips) {
           p->resumeToken == b.resumeToken);
   }
   for (auto r : {StartNakReason::FamilyMismatch, StartNakReason::AuthFailed,
-                 StartNakReason::ResumeInvalid}) {
+                 StartNakReason::ResumeInvalid,
+                 StartNakReason::EncryptionRequired}) {
     auto p = StartNakBody::parse(StartNakBody{r}.pack());
     CHECK(p && p->reason == r);
   }
@@ -251,7 +252,7 @@ TEST_CASE(body_malformed_rejects) {
   CHECK(!StartNakBody::parse(std::vector<uint8_t>{9}).has_value());
   CHECK(!DiscBody::parse(std::vector<uint8_t>{200}).has_value());
   CHECK(!DiscBody::parse(std::vector<uint8_t>{3}).has_value());
-  CHECK(!StartNakBody::parse(std::vector<uint8_t>{6}).has_value());
+  CHECK(!StartNakBody::parse(std::vector<uint8_t>{7}).has_value());
   CHECK(!VoiceOpenBody::parse(std::vector<uint8_t>{7}).has_value());
   {
     ModeChangeBody b{13, 3, 0};  // cpMode 3 invalid

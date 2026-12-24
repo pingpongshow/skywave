@@ -19,6 +19,9 @@ inline int16_t seqDiff(uint16_t a, uint16_t b) {
   return int16_t(uint16_t(a - b));
 }
 
+// How far past its base the receiver keeps frames: the ACK bitmap's reach.
+inline constexpr int kArqSpan = 16;
+
 // ACK convention: ackBase = next-expected sequence (everything below it
 // received); gapBitmap bit k = 1 means seq (ackBase + 1 + k) HAS been
 // received out of order. Any bit set implies a hole at ackBase -> NAK.
@@ -64,7 +67,16 @@ class ArqTx {
   // fire early under sustained TX and snowballed retransmissions.
   void setExtraDelay(double sec) { extraSec_ = sec < 0.0 ? 0.0 : sec; }
 
-  bool canSend() const { return int(pending_.size()) < window_; }
+  // Room for another NEW frame: fewer than a window unacknowledged, and
+  // the next sequence still inside the span the receiver accepts beyond
+  // the oldest of them (kArqSpan). Counting alone let the sender run far
+  // past a lost head-of-line frame once everything behind it had been
+  // acknowledged, and the receiver discarded all of it.
+  bool canSend() const {
+    if (pending_.empty()) return window_ > 0;
+    return int(pending_.size()) < window_ &&
+           seqDiff(nextSeq_, pending_.front().seq) <= kArqSpan;
+  }
   size_t inFlight() const { return pending_.size(); }
   bool failed() const { return failed_; }  // max retries exceeded -> teardown
 
@@ -199,6 +211,12 @@ class ArqRx {
 
   enum class Accept { InOrder, OutOfOrder, Duplicate, OutsideWindow };
   Accept onData(uint16_t seq, std::vector<uint8_t> payload);
+  // onData would keep (or recognise) this sequence, i.e. it is not
+  // OutsideWindow. Asked before a frame is recorded as seen.
+  bool inWindow(uint16_t seq) const {
+    const int16_t d = seqDiff(seq, base_);
+    return d <= kArqSpan && d < 2 * window_ + kArqSpan;
+  }
 
   // In-order payload stream (drained by the proto layer).
   std::vector<std::vector<uint8_t>> takeDelivered();

@@ -5,9 +5,12 @@
 // service, which was removed: the companion app transfers files itself.)
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "link/engine.hpp"
+#include "phy/framer.hpp"
+#include "phy/receiver.hpp"
 #include "sim/chansim.hpp"
 #include "skytest.hpp"
 
@@ -324,5 +327,135 @@ TEST_CASE(resume_invalid_fallback_keeps_encryption) {
   CHECK(!p.a.lastRefusal().has_value());
 }
 #endif
+
+namespace {
+
+std::vector<cfloat> padded(const std::vector<cfloat>& burst) {
+  std::vector<cfloat> x(1500, cfloat(0, 0));
+  x.insert(x.end(), burst.begin(), burst.end());
+  x.insert(x.end(), 2000, cfloat(0, 0));
+  return x;
+}
+
+// Link type in the PHY header of a burst straight from tick().
+int burstType(const std::vector<cfloat>& burst) {
+  auto r = receiveFrame(Family::Wide, padded(burst));
+  return r ? int(r->header.frameType) : -1;
+}
+
+void connectBoth(Pair& p, const char* call) {
+  p.a.connectTo(call, p.now);
+  for (int i = 0; i < 400 && (p.a.state() != FsmState::Connected ||
+                              p.b.state() != FsmState::Connected);
+       ++i) {
+    p.step();
+  }
+}
+
+}  // namespace
+
+// The pipeline a dead link leaves behind belongs to the station it was
+// meant for. The next START_ACK overwrote the stored peer before the
+// comparison, so ANY station that answered next was sent the old one's data.
+TEST_CASE(paused_pipeline_never_reaches_another_station) {
+  Pair p(25.0, 9500);
+  CHECK(p.connect());
+  p.a.sendData(randomBytes(12 * 1024, 31));
+  std::vector<uint8_t> got;
+  p.pump(got, 2 * 1024, 2000);
+  CHECK(p.blackout());
+  CHECK(p.a.hasResumeContext());
+  p.b = LinkEngine(Pair::mk("N0XYZ"));  // someone else is on frequency
+  p.now += 10.0;
+  p.a.connectTo("N0XYZ", p.now);
+  // Submitted for the NEW station while the old pipeline is still held.
+  const auto fresh = randomBytes(700, 32);
+  p.a.sendData(fresh);
+  for (int i = 0; i < 400 && p.a.state() != FsmState::Connected; ++i) p.step();
+  CHECK(p.a.state() == FsmState::Connected);
+  std::vector<uint8_t> other;
+  for (int i = 0; i < 600; ++i) {
+    p.step();
+    auto d = p.b.takeReceivedData();
+    other.insert(other.end(), d.begin(), d.end());
+  }
+  CHECK(other == fresh);
+  bool told = false;
+  for (const auto& e : p.a.takeEvents()) {
+    told |= e.rfind("EVT:STREAM_DISCARD ", 0) == 0;
+  }
+  CHECK(told);
+}
+
+// ...and an attempt that never came up must leave it alone: a station
+// without the resume capability answers the CALL, then disappears.
+TEST_CASE(failed_call_elsewhere_keeps_the_paused_session) {
+  Pair p(25.0, 9600);
+  CHECK(p.connect());
+  const auto blob = randomBytes(12 * 1024, 33);
+  p.a.sendData(blob);
+  std::vector<uint8_t> got;
+  p.pump(got, 2 * 1024, 2000);
+  CHECK(p.blackout());
+  auto late = p.b.takeReceivedData();
+  got.insert(got.end(), late.begin(), late.end());
+  auto other = Pair::mk("N0XYZ");
+  other.policy.caps = kCapZstd;
+  LinkEngine kept = std::exchange(p.b, LinkEngine(std::move(other)));
+  p.a.connectTo("N0XYZ", p.now);
+  p.a.sendData(randomBytes(300, 34));  // for N0XYZ: dies with the attempt
+  for (int i = 0; i < 400 && p.a.state() != FsmState::WaitStartAck; ++i) {
+    p.step();
+  }
+  CHECK(p.a.state() == FsmState::WaitStartAck);
+  for (int i = 0; i < 4000 && p.a.state() != FsmState::Idle; ++i) {
+    p.step(true, true);
+    p.now += 0.5;
+  }
+  p.b = std::move(kept);
+  CHECK(p.a.state() == FsmState::Idle);
+  CHECK(p.a.hasResumeContext());
+  connectBoth(p, "K6XYZ");
+  CHECK(p.a.sessionResumed());
+  p.pump(got, blob.size(), 6000);
+  for (int i = 0; i < 100; ++i) {
+    p.step();
+    auto d = p.b.takeReceivedData();
+    got.insert(got.end(), d.begin(), d.end());
+  }
+  CHECK(got == blob);
+}
+
+// The responder is connected the moment it accepts a RESUME_REQ. If its
+// RESUME_ACK is lost the caller asks again - and got no answer.
+TEST_CASE(lost_resume_ack_is_repeated) {
+  Pair p(25.0, 9700);
+  CHECK(p.connect());
+  p.a.sendData(randomBytes(6 * 1024, 35));
+  std::vector<uint8_t> got;
+  p.pump(got, 1024, 2000);
+  CHECK(p.blackout());
+  p.now += 10.0;
+  p.a.connectTo("K6XYZ", p.now);
+  int lost = 0;
+  for (int i = 0; i < 1200 && p.a.state() != FsmState::Connected; ++i) {
+    auto bA = p.a.tick(p.now);
+    auto bB = p.b.tick(p.now);
+    if (bA) p.b.rxBurst(Chansim::run(p.chanAB, padded(*bA)), p.now);
+    if (bB) {
+      if (lost == 0 && burstType(*bB) == int(LinkType::ResumeAck)) {
+        ++lost;
+      } else {
+        p.a.rxBurst(Chansim::run(p.chanBA, padded(*bB)), p.now);
+      }
+    }
+    p.now += 0.05 + (bA ? double(bA->size()) / kFsBaseband : 0.0) +
+             (bB ? double(bB->size()) / kFsBaseband : 0.0);
+  }
+  CHECK_EQ(lost, 1);
+  CHECK(p.a.state() == FsmState::Connected);
+  CHECK(p.b.state() == FsmState::Connected);
+  CHECK(p.a.sessionResumed());
+}
 
 SKYTEST_MAIN

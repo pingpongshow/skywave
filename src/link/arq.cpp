@@ -315,7 +315,7 @@ void ArqTx::resumeFrom(uint16_t peerNextSeq, double now) {
 ArqRx::Accept ArqRx::onData(uint16_t seq, std::vector<uint8_t> payload) {
   const int16_t d = seqDiff(seq, base_);
   if (d < 0) return Accept::Duplicate;  // already delivered
-  if (d > 16 || d >= 2 * window_ + 16) return Accept::OutsideWindow;
+  if (!inWindow(seq)) return Accept::OutsideWindow;
   if (d == 0) {
     delivered_.push_back(std::move(payload));
     ++base_;

@@ -1081,6 +1081,14 @@ int irStepDownMode(int mode) {
   return mode;
 }
 
+void HarqChase::dropFrame(uint8_t frameType, uint8_t seqLow) {
+  // Both key layouts carry the identity in their low 16 bits.
+  const uint64_t id = uint64_t(frameType) | (uint64_t(seqLow) << 8);
+  auto mine = [id](const auto& e) { return (e.first & 0xFFFFull) == id; };
+  std::erase_if(store_, mine);
+  std::erase_if(priors_, mine);
+}
+
 void HarqChase::storeInfoPriors(uint64_t key, std::vector<float> llrs) {
   if (priors_.size() > 16) priors_.clear();  // bounded
   priors_[key] = std::move(llrs);
@@ -1092,9 +1100,10 @@ const std::vector<float>* HarqChase::infoPriors(uint64_t key) const {
 }
 
 int HarqChase::combine(uint64_t key, std::vector<float>& llr) {
-  // Poisoned-store guard: retransmissions differ in the rv byte, so a
-  // store that keeps failing to combine-decode accumulates mismatched
-  // priors. After several failed combines, restart clean.
+  // Poisoned-store guard: DATA copies are identical, but control frames
+  // of one type can share an identity with different contents, and a store
+  // that keeps failing to combine-decode may hold such a mismatch. After
+  // several failed combines, restart clean.
   if (auto it = store_.find(key);
       it != store_.end() && it->second.count >= 4) {
     store_.erase(it);
@@ -1677,6 +1686,11 @@ std::optional<RxFrameResult> receiveFrame(Family family,
   RxStage stage = RxStage::NoDetect;
   auto finish = [&](std::optional<RxFrameResult> r) {
     if (stageOut) *stageOut = stage;
+    // Decoded, on whichever path (combined, IR step-down, drift retry):
+    // nothing stored for this frame is of use any more.
+    if (harq && r && r->payloadOk) {
+      harq->dropFrame(r->header.frameType, r->header.seqLow);
+    }
     return r;
   };
   const auto first = detectFirst(family, rx, detCache);
@@ -1743,8 +1757,7 @@ std::optional<RxFrameResult> receiveFrame(Family family,
   }
   // Drift retry (see fllDriftGain). Without HARQ: the first pass already
   // stored this reception's LLRs, and combining them with a second walk
-  // of the same samples would count it twice. A frame that decodes here
-  // leaves its HARQ entries to age out, as the CSS drift search does.
+  // of the same samples would count it twice.
   RxStage st2 = RxStage::NoDetect;
   auto res2 = receiveFrameImpl(family, rx, hit, st2, nullptr, payloadMask,
                                wantConstellation, fllDriftGain(), nullptr,

@@ -156,10 +156,11 @@ bool CryptoSession::deriveMaster(const KexContext& ctx,
   sodium_memzero(ss, sizeof(ss));
   established_ = true;
   havePrevEpoch_ = false;
+  haveNextEpoch_ = false;
   epoch_ = 1;
+  lastRxEpoch_ = 0;
   deriveEpochKeys(1, tx_, rx_);
-  replay_[0] = Replay{};
-  replay_[1] = Replay{};
+  for (auto& r : replay_) r = Replay{};
   // The ephemeral secret has done its job; keeping it let a replayed
   // START_ACK re-run the exchange and reset the epoch mid-session.
   sodium_memzero(ephSecret_.data(), ephSecret_.size());
@@ -169,21 +170,25 @@ bool CryptoSession::deriveMaster(const KexContext& ctx,
 void CryptoSession::deriveEpochKeys(uint16_t epoch, Dir& tx, Dir& rx) const {
   // K_i2r / K_r2i + nonce bases, both from K_master and the epoch. Which
   // one is TX depends on the role.
-  auto expand = [&](const char* dirLabel, Dir& d) {
-    uint8_t okm[44];
+  auto derive = [&](const char* label, std::span<uint8_t> okm) {
     std::vector<uint8_t> info;
-    info.insert(info.end(), dirLabel, dirLabel + 3);
+    info.insert(info.end(), label, label + 3);
     info.push_back(uint8_t(epoch));
     info.push_back(uint8_t(epoch >> 8));
     crypto_kdf_hkdf_sha256_expand(
-        okm, sizeof(okm), reinterpret_cast<const char*>(info.data()),
+        okm.data(), okm.size(), reinterpret_cast<const char*>(info.data()),
         info.size(), master_.data());
+  };
+  auto expand = [&](const char* dirLabel, const char* macLabel, Dir& d) {
+    uint8_t okm[44];
+    derive(dirLabel, okm);
     std::memcpy(d.key.data(), okm, 32);
     std::memcpy(d.nonceBase.data(), okm + 32, 12);
     sodium_memzero(okm, sizeof(okm));
+    derive(macLabel, d.macKey);
   };
-  expand(initiator_ ? "i2r" : "r2i", tx);
-  expand(initiator_ ? "r2i" : "i2r", rx);
+  expand(initiator_ ? "i2r" : "r2i", initiator_ ? "mir" : "mri", tx);
+  expand(initiator_ ? "r2i" : "i2r", initiator_ ? "mri" : "mir", rx);
 }
 
 void CryptoSession::setEpoch(uint16_t epoch) {
@@ -192,7 +197,33 @@ void CryptoSession::setEpoch(uint16_t epoch) {
   prevEpoch_ = epoch_;
   havePrevEpoch_ = true;
   epoch_ = epoch;
+  haveNextEpoch_ = false;
   deriveEpochKeys(epoch, tx_, rx_);
+}
+
+void CryptoSession::expectEpoch(uint16_t epoch) {
+  if (!established_ || epoch == epoch_) return;
+  Dir unusedTx;
+  nextEpoch_ = epoch;
+  deriveEpochKeys(epoch, unusedTx, rxNext_);
+  haveNextEpoch_ = true;
+  sodium_memzero(unusedTx.key.data(), unusedTx.key.size());
+  sodium_memzero(unusedTx.nonceBase.data(), unusedTx.nonceBase.size());
+  sodium_memzero(unusedTx.macKey.data(), unusedTx.macKey.size());
+}
+
+template <typename Fn>
+bool CryptoSession::anyRxEpoch(Fn&& tryOne) {
+  if (tryOne(rx_, epoch_)) {
+    lastRxEpoch_ = epoch_;
+  } else if (havePrevEpoch_ && tryOne(rxPrev_, prevEpoch_)) {
+    lastRxEpoch_ = prevEpoch_;
+  } else if (haveNextEpoch_ && tryOne(rxNext_, nextEpoch_)) {
+    lastRxEpoch_ = nextEpoch_;
+  } else {
+    return false;
+  }
+  return true;
 }
 
 std::array<uint8_t, 12> CryptoSession::nonceFor(const Dir& d,
@@ -264,28 +295,83 @@ bool CryptoSession::replayCheck(Replay& r, uint64_t seq) {
 std::optional<std::vector<uint8_t>> CryptoSession::open(
     uint8_t stream, uint64_t seq48, std::span<const uint8_t> aad,
     std::span<const uint8_t> cipher) {
-  if (!established_ || cipher.size() < kGcmTagBytes) return std::nullopt;
-  std::vector<uint8_t> out(cipher.size() - kGcmTagBytes);
-  unsigned long long mlen = 0;
-  const auto n = nonceFor(rx_, epoch_, stream, seq48);
-  int rc = crypto_aead_aes256gcm_decrypt(
-      out.data(), &mlen, nullptr, cipher.data(), cipher.size(), aad.data(),
-      aad.size(), n.data(), rx_.key.data());
-  if (rc != 0 && havePrevEpoch_) {
-    // Grace window: a frame sealed under the previous epoch.
-    const auto np = nonceFor(rxPrev_, prevEpoch_, stream, seq48);
-    rc = crypto_aead_aes256gcm_decrypt(out.data(), &mlen, nullptr,
-                                       cipher.data(), cipher.size(),
-                                       aad.data(), aad.size(), np.data(),
-                                       rxPrev_.key.data());
-  }
-  if (rc != 0) return std::nullopt;
-  if (!replayCheck(replay_[stream & 1], seq48)) {
-    ++replayDrops_;
+  std::vector<uint8_t> out;
+  if (openFrame(stream, seq48, aad, cipher, out) != OpenResult::Ok) {
     return std::nullopt;
   }
-  out.resize(size_t(mlen));
   return out;
+}
+
+CryptoSession::OpenResult CryptoSession::openFrame(
+    uint8_t stream, uint64_t seq48, std::span<const uint8_t> aad,
+    std::span<const uint8_t> cipher, std::vector<uint8_t>& plain,
+    bool commit) {
+  if (!established_ || stream > 1 || cipher.size() < kGcmTagBytes) {
+    return OpenResult::AuthFail;
+  }
+  std::vector<uint8_t> out(cipher.size() - kGcmTagBytes);
+  unsigned long long mlen = 0;
+  // The epoch is a nonce field: each attempt uses its own key AND number.
+  const bool ok = anyRxEpoch([&](const Dir& d, uint16_t epoch) {
+    const auto n = nonceFor(d, epoch, stream, seq48);
+    return crypto_aead_aes256gcm_decrypt(
+               out.data(), &mlen, nullptr, cipher.data(), cipher.size(),
+               aad.data(), aad.size(), n.data(), d.key.data()) == 0;
+  });
+  if (!ok) return OpenResult::AuthFail;
+  if (commit && !replayCheck(replay_[stream], seq48)) {
+    ++replayDrops_;
+    return OpenResult::Replay;
+  }
+  out.resize(size_t(mlen));
+  plain = std::move(out);
+  return OpenResult::Ok;
+}
+
+namespace {
+
+// HMAC-SHA256(key, stream || epoch || seq48 || aad || body), first 8 bytes.
+// aad is the fixed-size envelope, so the concatenation is unambiguous.
+std::array<uint8_t, kControlTagBytes> controlMac(
+    const std::array<uint8_t, 32>& key, uint16_t epoch, uint64_t seq48,
+    std::span<const uint8_t> aad, std::span<const uint8_t> body) {
+  std::vector<uint8_t> m = {2, uint8_t(epoch), uint8_t(epoch >> 8)};
+  for (int i = 0; i < 6; ++i) m.push_back(uint8_t(seq48 >> (8 * i)));
+  m.insert(m.end(), aad.begin(), aad.end());
+  m.insert(m.end(), body.begin(), body.end());
+  uint8_t full[crypto_auth_hmacsha256_BYTES];
+  crypto_auth_hmacsha256(full, m.data(), m.size(), key.data());
+  std::array<uint8_t, kControlTagBytes> out;
+  std::memcpy(out.data(), full, out.size());
+  return out;
+}
+
+}  // namespace
+
+std::vector<uint8_t> CryptoSession::tagControl(
+    uint64_t seq48, std::span<const uint8_t> aad,
+    std::span<const uint8_t> body) const {
+  if (!established_) return {};
+  const auto t = controlMac(tx_.macKey, epoch_, seq48, aad, body);
+  return {t.begin(), t.end()};
+}
+
+CryptoSession::OpenResult CryptoSession::checkControl(
+    uint64_t seq48, std::span<const uint8_t> aad,
+    std::span<const uint8_t> body, std::span<const uint8_t> tag) {
+  if (!established_ || tag.size() != kControlTagBytes) {
+    return OpenResult::AuthFail;
+  }
+  const bool ok = anyRxEpoch([&](const Dir& d, uint16_t epoch) {
+    const auto want = controlMac(d.macKey, epoch, seq48, aad, body);
+    return sodium_memcmp(want.data(), tag.data(), want.size()) == 0;
+  });
+  if (!ok) return OpenResult::AuthFail;
+  if (!replayCheck(replay_[2], seq48)) {
+    ++replayDrops_;
+    return OpenResult::Replay;
+  }
+  return OpenResult::Ok;
 }
 
 uint64_t CryptoSession::extendSeq(uint64_t hiWater, uint16_t wire) {
@@ -313,13 +399,15 @@ void CryptoSession::zeroize() {
   sodium_memzero(ephSecret_.data(), ephSecret_.size());
   sodium_memzero(ephPublic_.data(), ephPublic_.size());
   sodium_memzero(master_.data(), master_.size());
-  for (Dir* d : {&tx_, &rx_, &rxPrev_}) {
+  for (Dir* d : {&tx_, &rx_, &rxPrev_, &rxNext_}) {
     sodium_memzero(d->key.data(), d->key.size());
+    sodium_memzero(d->macKey.data(), d->macKey.size());
     sodium_memzero(d->nonceBase.data(), d->nonceBase.size());
   }
   havePsk_ = false;
   established_ = false;
   havePrevEpoch_ = false;
+  haveNextEpoch_ = false;
 }
 
 }  // namespace skw

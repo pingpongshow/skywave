@@ -127,11 +127,19 @@ std::variant<StartAckBody, StartNakBody> evaluateStart(
     return nak(StartNakReason::CapabilityConflict);
   }
 
+  if (p.requireEncryption && !(start.caps & kCapEncryption)) {
+    return nak(StartNakReason::EncryptionRequired);
+  }
+  // M0-M3 exist only in a session that committed the CSS tier.
+  const bool cssTier = (start.caps & p.caps & kCapCssTier) != 0;
+  if (!cssTier && std::min(start.initialMode, start.maxMode) < kFirstMode) {
+    return nak(StartNakReason::CapabilityConflict);
+  }
+
   StartAckBody ack;
   // The session cap is the lower of the two stations' max_mode: the
   // responder's operator limit binds the initiator's AMC too.
   ack.maxMode = std::min(start.maxMode, p.maxMode);
-  const bool cssTier = (start.caps & p.caps & kCapCssTier) != 0;
   uint8_t ownView =
       initialModeFromQuality(Family(call.family), ownMeas.snrDb,
                              ownMeas.selectivity, p.maxMode, cssTier);

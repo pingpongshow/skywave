@@ -36,6 +36,11 @@ struct PhyHeader {
   // answer now. Lives in the PHY header so a burst whose payload failed
   // still tells the receiver whether another burst is following it.
   bool poll = false;
+  // RETX: a solo DATA frame sent again. In the PHY header because the
+  // link bytes must not change between copies - HARQ adds the LLRs of
+  // identical codewords - while the receiver's retry statistics still
+  // need to tell a first copy from a repeat.
+  bool retx = false;
 };
 
 inline constexpr int kPhyHeaderBytes = 9;  // 52 field bits + pad + crc16
@@ -105,6 +110,7 @@ struct TxFrameParams {
   // connected-session short layout, capability-gated). See PhyHeader.
   uint8_t cssHeaderCopies = 2;
   bool poll = false;  // see PhyHeader::poll
+  bool retx = false;  // see PhyHeader::retx
   std::span<const uint8_t> payload;  // link frame bytes, <= kMaxPhyPayloadBytes
   // Session carrier mask, PAYLOAD symbols only (LINK_ADAPTATION.md);
   // nullptr = all carriers usable.

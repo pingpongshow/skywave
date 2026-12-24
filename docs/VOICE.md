@@ -28,6 +28,10 @@ codewords holding at most 3 s of speech, whose frame airtime is at most
 manual `VOICECODEC` that no plan can stream is still honoured (4-codeword
 units) and `VOICESTATUS` reports `RT=NO`.
 
+In an encrypted session each unit also carries a 16-byte tag; the plan
+counts it, so a unit holds slightly less speech and a codec at the edge may
+give way to the next lower one. The table below is for cleartext.
+
 Latency follows from the unit: first audio arrives one unit of speech
 plus its airtime after PTT - about 4-6 s on HF (2-3 s units), 1-2 s on
 VHF-FM (0.4-1 s units). A fade loses a whole unit of speech, never the
@@ -95,7 +99,15 @@ A or B: VOICE_CLOSE
   other on a half-duplex channel
 - data transfer continues between talkspurts; voice preempts data in the TX
   queue but never preempts urgent control
-- jitter buffer: 240 ms target depth downlink, adaptive ±120 ms
+- jitter buffer: 240 ms target depth downlink, adaptive ±120 ms. The end
+  of a talkspurt (`VOICE_PTT_END`, or the silence that stands in for a lost
+  one) releases whatever is held, even below the target
+- a request withdrawn before its grant arrives sends `VOICE_PTT_END`, and a
+  grant that arrives for no request is answered with one, so the peer is
+  not left listening until its hold cap
+- voice ends with the session: a disconnect from either side or a lost link
+  closes it at once (`EVT:VOICE CLOSED`) and discards queued units. No
+  `VOICE_DATA` is ever sent without a session
 
 ### Broadcast Voice
 

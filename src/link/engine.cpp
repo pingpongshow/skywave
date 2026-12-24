@@ -444,6 +444,7 @@ void LinkEngine::setTurnRole(TurnRole r, double now) {
   }
   turnRole_ = r;
   roleSince_ = now;
+  turnWorkSince_ = -1.0;    // the no-progress clock belongs to the turn too
   turnDrainSince_ = -1.0;   // a drain belongs to the turn that started it
   turnDrainRetx_ = false;
   dataQueuedSince_ = -1.0;  // the starvation clock re-arms fresh per role
@@ -516,8 +517,8 @@ void LinkEngine::noteHandshakeRtt(double now) {
 }
 
 bool LinkEngine::idleClean() const {
-  return outQueue_.empty() && protoTx_.idle() && arqTx_.inFlight() == 0 &&
-         !ackPending_;
+  return outQueue_.empty() && protoTx_.idle() && heldForPeer_.empty() &&
+         arqTx_.inFlight() == 0 && !ackPending_;
 }
 
 LinkEngine::TxCarryover LinkEngine::takeTxCarryover() {
@@ -558,6 +559,13 @@ void LinkEngine::disconnect(double now) {
 }
 
 void LinkEngine::sendData(std::span<const uint8_t> bytes) {
+  if (pausedForResume_ && fsm_.state() != FsmState::Idle &&
+      remoteCall_ != pipelinePeer_) {
+    // Meant for the station being connected, while the pipeline still
+    // holds another one's unsent data.
+    heldForPeer_.insert(heldForPeer_.end(), bytes.begin(), bytes.end());
+    return;
+  }
   protoTx_.submit(bytes, lastNow_);
 }
 
@@ -585,7 +593,9 @@ std::vector<std::string> LinkEngine::takeEvents() {
 }
 
 bool LinkEngine::resumeUsable(double now) const {
+  // (An encrypted session never resumes, so a resumed one is cleartext.)
   return resumeCtx_.valid && (cfg_.policy.caps & kCapResume) &&
+         !cfg_.policy.requireEncryption &&
          resumeCtx_.remoteCall == remoteCall_ &&
          resumeCtx_.family == cfg_.policy.family &&
          (now - resumeCtx_.freshAt) < kResumeWindowSec;
@@ -668,6 +678,14 @@ void LinkEngine::replayPipelineForFreshPeer() {
 }
 
 void LinkEngine::discardPausedPipeline() {
+  const size_t lost = protoTx_.unconfirmedBytes() + protoTx_.backlogBytes();
+  if (pausedForResume_ && lost > 0) {
+    // Data for a station that is no longer the peer: never delivered to
+    // another one, and never dropped without a word.
+    SKW_WARN("discarding ~%zu unsent bytes queued for %s", lost,
+             pipelinePeer_.c_str());
+    events_.push_back("EVT:STREAM_DISCARD " + std::to_string(lost));
+  }
   protoTx_.reset();
   protoRx_.abortMessage();
   pausedForResume_ = false;
@@ -699,6 +717,7 @@ void LinkEngine::abortSession(double now) {
 bool LinkEngine::setCpPolicy(const std::string& p, double now) {
   if (p == "AUTO") {
     cfg_.cpAuto = true;
+    queuedCp_.reset();
     return true;
   }
   std::optional<CpMode> found;
@@ -708,9 +727,10 @@ bool LinkEngine::setCpPolicy(const std::string& p, double now) {
   if (!found) return false;
   const CpMode want = *found;
   cfg_.cpAuto = false;
-  if (fsm_.state() == FsmState::Connected && want != cpMode_) {
+  if (fsm_.state() == FsmState::Connected &&
+      (want != cpMode_ || pendingMode_ >= 0)) {
     if (!isInitiator_) return false;  // v1: initiator owns mode control
-    requestModeChange(mode_, want, now);
+    operatorModeChange(std::nullopt, want, now);
   } else {
     cpMode_ = want;
   }
@@ -730,7 +750,8 @@ double LinkEngine::retryRatio() const {
 
 #ifdef SKW_HAVE_VOICE
 std::optional<VoicePlan> planVoiceStream(Family f, int mode, CpMode cp,
-                                         std::optional<VoiceCodec> want) {
+                                         std::optional<VoiceCodec> want,
+                                         size_t sealBytes) {
   if (mode < 8 || mode >= kNumModes) {
     return std::nullopt;  // voice needs an unspread mode
   }
@@ -740,7 +761,7 @@ std::optional<VoicePlan> planVoiceStream(Family f, int mode, CpMode cp,
     const size_t bpf = size_t(voiceCodecBytesPerFrame(c));
     const double frameSec =
         double(voiceCodecSamplesPerFrame(c)) / kVoiceSampleRate;
-    const size_t budget = dataPayloadBudget(mode, 1, codewords);
+    const size_t budget = dataPayloadBudget(mode, 1, codewords, sealBytes);
     size_t frames = std::min<size_t>(budget > 6 ? (budget - 6) / bpf : 0, 255);
     frames = std::min(frames, size_t(kVoiceUnitMaxSec / frameSec));
     p.unitBytes = 6 + frames * bpf;
@@ -750,7 +771,8 @@ std::optional<VoicePlan> planVoiceStream(Family f, int mode, CpMode cp,
     tp.mode = mode;
     tp.sig = sigForMode(mode);
     tp.cpMode = cp;
-    const std::vector<uint8_t> shape(p.unitBytes + kFrameOverhead);  // size only
+    const std::vector<uint8_t> shape(p.unitBytes + kFrameOverhead +
+                                     sealBytes);  // size only
     tp.payload = shape;
     p.airFrac = p.unitSpeechSec > 0 ? frameAirtimeSec(tp) / p.unitSpeechSec : 99.0;
     p.realTime = frames > 0 && p.airFrac <= kVoiceRealTimeFrac;
@@ -781,7 +803,8 @@ bool LinkEngine::openVoice(std::optional<VoiceCodec> want, double now) {
   // open voice it could not play.
   if (!(sessionCaps_ & kCapVoice)) return false;
   if (bvOpen_) return false;  // one voice service at a time
-  auto plan = planVoiceStream(cfg_.policy.family, mode_, cpMode_, want);
+  auto plan = planVoiceStream(cfg_.policy.family, mode_, cpMode_, want,
+                              sealBytes());
   if (!plan) return false;  // mode cannot carry voice
   voiceCodecAuto_ = !want.has_value();
   voicePlan_ = *plan;
@@ -832,6 +855,33 @@ void LinkEngine::closeVoice(double now) {
   voiceDec_.reset();
   voiceEnc_.reset();
   haveVoiceRxSeq_ = false;
+}
+
+void LinkEngine::dropSessionVoice(double now) {
+  outQueue_.erase(
+      std::remove_if(outQueue_.begin(), outQueue_.end(),
+                     [](const OutFrame& f) {
+                       switch (f.env.type) {
+                         case LinkType::VoiceOpen:
+                         case LinkType::VoiceOpenAck:
+                         case LinkType::VoiceClose:
+                         case LinkType::VoicePttReq:
+                         case LinkType::VoicePttGrant:
+                         case LinkType::VoicePttEnd:
+                         case LinkType::VoiceData:
+                           return true;
+                         default:
+                           return false;
+                       }
+                     }),
+      outQueue_.end());
+  haveVoiceRxSeq_ = false;
+  if (voiceFsm_.state() == VoiceState::Closed) return;
+  voiceFsm_.rxClose(now);
+  drainVoiceActions(now);
+  jitter_.reset();
+  voiceDec_.reset();
+  voiceEnc_.reset();
 }
 
 bool LinkEngine::setVoicePtt(bool on, double now) {
@@ -939,6 +989,7 @@ void LinkEngine::drainVoiceActions(double now) {
         break;
       case VoiceAction::IndicateStopped:
         events_.push_back("EVT:VOICE STOPPED");
+        jitter_.endOfSpurt();  // the peer's last, short unit
         break;
     }
   }
@@ -949,6 +1000,7 @@ void LinkEngine::pumpVoice(double now) {
   // A broadcast receiver goes quiet when its sender does.
   if (bvRxActive_ && now - bvRxLastAt_ > kBcastVoiceIdleSec) {
     bvRxActive_ = false;
+    jitter_.endOfSpurt();
     events_.push_back("EVT:VOICE BCAST END");
   }
   if (bvTalking_) {
@@ -956,6 +1008,7 @@ void LinkEngine::pumpVoice(double now) {
     return;
   }
   if (!voiceFsm_.talking()) return;
+  if (fsm_.state() != FsmState::Connected) return;
   // AMC demoted below what the codec needs: step down at the next frame
   // boundary rather than dropping voice (VOICE.md).
   // The AMC moved the session: re-plan at the new mode (codec and unit
@@ -964,7 +1017,8 @@ void LinkEngine::pumpVoice(double now) {
     std::optional<VoiceCodec> want;
     if (!voiceCodecAuto_) want = voiceFsm_.codec();
     auto plan = planVoiceStream(cfg_.policy.family, mode_, cpMode_,
-                                voiceCodecAuto_ ? std::nullopt : want);
+                                voiceCodecAuto_ ? std::nullopt : want,
+                                sealBytes());
     if (!plan) {
       closeVoice(now);  // below the family's voice floor entirely
       return;
@@ -987,6 +1041,9 @@ void LinkEngine::emitVoiceUnits(bool flush) {
   // Broadcast: no session, no key, no ARQ floor - the sender's tag in
   // the session field and its own counter, at the broadcast mode.
   const bool bcast = bvOpen_;
+  // Without a session there is no session id and no key: a unit sent then
+  // would go out as anybody's, in cleartext.
+  if (!bcast && fsm_.state() != FsmState::Connected) return;
   const int mode = bcast ? bvMode_ : mode_;
   const size_t budget = bcast ? bvPlan_.unitBytes : voicePlan_.unitBytes;
   while (auto unit = voiceEnc_.nextUnit(budget, flush)) {
@@ -1051,6 +1108,20 @@ void LinkEngine::rxBroadcastVoice(const ParsedFrame& f, double now) {
 }
 #endif  // SKW_HAVE_VOICE
 
+size_t LinkEngine::sealBytes() const {
+#ifdef SKW_HAVE_CRYPTO
+  if (cryptoOn_) return kGcmTagBytes;
+#endif
+  return 0;
+}
+
+size_t LinkEngine::controlTagBytes() const {
+#ifdef SKW_HAVE_CRYPTO
+  if (cryptoOn_) return kControlTagBytes;
+#endif
+  return 0;
+}
+
 #ifdef SKW_HAVE_CRYPTO
 bool LinkEngine::cryptoAuth() const { return crypto_.established(); }
 bool LinkEngine::cryptoActive() const { return cryptoOn_; }
@@ -1076,8 +1147,21 @@ bool LinkEngine::rotateKeys(double now) {
   }
   if (pendingEpoch_ != 0) return false;  // one rotation in flight
   pendingEpoch_ = uint16_t(crypto_.epoch() + 1);
+  crypto_.expectEpoch(pendingEpoch_);
   sendKeyUpdate(now);
   return true;
+}
+
+// Any authenticated frame of the new epoch is as good as the echo: only
+// the responder can have produced it, and only after switching. Without
+// that rule a lost echo left its new-epoch DATA unreadable here until the
+// next re-announcement.
+void LinkEngine::completeRotation(double now) {
+  crypto_.setEpoch(pendingEpoch_);
+  pendingEpoch_ = 0;
+  keyUpdateSentAt_ = -1.0;
+  epochRotateAt_ = now;
+  sealedAtRotate_ = crypto_.framesSealed();
 }
 
 // KEY_UPDATE is a two-way exchange. We keep sealing under the current
@@ -1114,18 +1198,77 @@ bool LinkEngine::sealPayload(const LinkEnvelope& env,
   return !body.empty();  // empty = no session key: never send
 }
 
-bool LinkEngine::openPayload(const LinkEnvelope& env,
-                            std::vector<uint8_t>& body) {
-  if (!cryptoOn_) return true;
-  const auto aad = envelopeAad(env);
-  const uint8_t stream = usesVoiceSequence(env.type) ? 1 : 0;
+void LinkEngine::resetCryptoSequences() {
+  // Only ever together with freshly derived session keys: a counter that
+  // restarts under a live key would repeat nonces.
+  txSeqHi_ = {};
+  rxSeqHi_ = {};
+  ctrlTxSeq_ = 0;
+  sentData_.clear();
+}
+
+bool LinkEngine::sealControl(OutFrame& f) {
+  if (!cryptoOn_ || f.sealed) return true;
+  f.env.sequence = ++ctrlTxSeq_;
   const uint64_t seq =
-      CryptoSession::extendSeq(rxSeqHi_[stream], env.sequence);
-  auto plain = crypto_.open(stream, seq, aad, body);
-  if (!plain) return false;  // tag/replay failure: drop, never deliver
-  rxSeqHi_[stream] = std::max(rxSeqHi_[stream], seq);
-  body = std::move(*plain);
+      CryptoSession::extendSeq(txSeqHi_[2], f.env.sequence);
+  txSeqHi_[2] = std::max(txSeqHi_[2], seq);
+  const auto tag = crypto_.tagControl(seq, envelopeAad(f.env), f.body);
+  if (tag.empty()) return false;
+  f.body.insert(f.body.end(), tag.begin(), tag.end());
+  f.sealed = true;
   return true;
+}
+
+std::optional<LinkEngine::Opened> LinkEngine::openSessionFrame(
+    ParsedFrame& f) {
+  using R = CryptoSession::OpenResult;
+  const bool sealed = (f.env.flags & kFlagEncrypted) != 0;
+  const bool payload =
+      f.env.type == LinkType::Data || f.env.type == LinkType::VoiceData;
+  // A cleartext payload in an encrypted session is a downgrade attempt; an
+  // encrypted frame without session crypto is unreadable.
+  if (sealed != (cryptoOn_ && payload)) return std::nullopt;
+  Opened o;
+  if (!cryptoOn_) return o;
+  const auto aad = envelopeAad(f.env);
+  const size_t stream =
+      !payload ? 2 : (usesVoiceSequence(f.env.type) ? 1 : 0);
+  const uint64_t seq =
+      CryptoSession::extendSeq(rxSeqHi_[stream], f.env.sequence);
+  R r;
+  bool commit = true;
+  if (payload) {
+    // The ARQ is about to discard a DATA frame beyond its window. Marking
+    // it as seen would make every later copy a replay - a hole that never
+    // closes - so such a frame is only authenticated.
+    commit = f.env.type != LinkType::Data ||
+             (fsm_.state() == FsmState::Connected &&
+              arqRx_.inWindow(f.env.sequence));
+    std::vector<uint8_t> plain;
+    r = crypto_.openFrame(uint8_t(stream), seq, aad, f.body, plain, commit);
+    if (r == R::Ok) f.body = std::move(plain);
+  } else {
+    if (f.body.size() < kControlTagBytes) return std::nullopt;
+    const size_t n = f.body.size() - kControlTagBytes;
+    const std::span<const uint8_t> all(f.body);
+    r = crypto_.checkControl(seq, aad, all.first(n), all.subspan(n));
+    f.body.resize(n);
+  }
+  if (r == R::AuthFail) {
+    ++framesFailed_;
+    return std::nullopt;
+  }
+  if (r == R::Replay) {
+    // An authentic DATA repeat means our ACK was lost: the sender must be
+    // told again, or it retries until it gives the session up. Nothing
+    // else may be processed twice.
+    if (f.env.type != LinkType::Data) return std::nullopt;
+    o.replay = true;
+    return o;
+  }
+  if (commit) rxSeqHi_[stream] = std::max(rxSeqHi_[stream], seq);
+  return o;
 }
 #endif  // SKW_HAVE_CRYPTO
 
@@ -1199,14 +1342,29 @@ void LinkEngine::queueStart(double now) {
     }
     s.kexPublic = startKexBlob_;
     if (s.kexPublic.empty()) {
-      // Encryption negotiated but unavailable locally: drop the bit
-      // rather than proceed - never silent cleartext.
+      // Encryption negotiated but unavailable locally (no key, no AES):
+      // refuse if it is required, else drop the bit - the session then
+      // comes up announced as cleartext, never silently.
+      if (cfg_.policy.requireEncryption) {
+        refuseUnencrypted(now);
+        return;
+      }
       commitSessionCaps(uint16_t(sessionCaps_ & ~kCapEncryption));
       s.caps = sessionCaps_;
     }
   }
 #endif
+  startProposal_ = s.initialMode;
   queueControl(LinkType::Start, s.pack(), hsSig(), hsMode());
+}
+
+// requireEncryption: give up this connect before any user data moves.
+void LinkEngine::refuseUnencrypted(double now) {
+  SKW_WARN("session with %s refused: encryption is required and was not "
+           "agreed", remoteCall_.c_str());
+  lastRefusal_ = StartNakReason::EncryptionRequired;
+  events_.push_back("EVT:CRYPTO REQUIRED");
+  fsm_.cmdAbort(now, FsmDiscCause::StartNak);
 }
 
 void LinkEngine::adoptResume(uint16_t peerNextSeq,
@@ -1229,6 +1387,16 @@ void LinkEngine::adoptResume(uint16_t peerNextSeq,
   cpMode_ = resumeCtx_.cp;
 }
 
+void LinkEngine::confirmRxMask(const CarrierMask& m) {
+  rxMask_ = m;
+  // The peer moves forward through what we sent it: anything older than
+  // the confirmed mask is history, anything newer still open.
+  auto it = std::find(unconfirmedMasks_.begin(), unconfirmedMasks_.end(), m);
+  if (it != unconfirmedMasks_.end()) {
+    unconfirmedMasks_.erase(unconfirmedMasks_.begin(), std::next(it));
+  }
+}
+
 void LinkEngine::queueMaskUpdate(double now) {
   MaskUpdateBody mu;
   mu.epoch = uint8_t(pendingMaskEpoch_);
@@ -1236,6 +1404,13 @@ void LinkEngine::queueMaskUpdate(double now) {
             mu.mask.begin());
   queueControl(LinkType::MaskUpdate, mu.pack(), sigForMode(mode_),
                std::min(mode_, 8));
+  if (std::find(unconfirmedMasks_.begin(), unconfirmedMasks_.end(),
+                pendingRxMask_) == unconfirmedMasks_.end()) {
+    unconfirmedMasks_.push_back(pendingRxMask_);
+    if (unconfirmedMasks_.size() > kMaxUnconfirmedMasks) {
+      unconfirmedMasks_.erase(unconfirmedMasks_.begin());
+    }
+  }
   // Airtime-derived like every other timer: a fixed short interval
   // abandoned the exchange before the MASK_ACK could even ride back
   // behind a data container.
@@ -1321,7 +1496,9 @@ void LinkEngine::drainFsmActions(double now) {
           sendResumeAckInstead_ = false;
           ResumeAckBody ra;
           ra.lastRxSeq = arqRx_.ackBase();  // resume path: state kept
-          queueControl(LinkType::ResumeAck, ra.pack(), hsSig(), hsMode());
+          lastResumeAckBody_ = ra.pack();  // kept for a repeated request
+          queueControl(LinkType::ResumeAck, lastResumeAckBody_, hsSig(),
+                       hsMode());
           break;
         }
         // mode_ and sessionMaxMode_ were fixed in onFrame when START was
@@ -1347,6 +1524,7 @@ void LinkEngine::drainFsmActions(double now) {
           resumeCtx_.freshAt = now;
           resumeCtx_.sessionId = sessionId_;
         }
+        lastResumeAckBody_.clear();
         lastStartAckBody_ = sa.pack();  // kept for duplicate-START re-ack
         queueControl(LinkType::StartAck, lastStartAckBody_, hsSig(),
                      hsMode());
@@ -1362,6 +1540,9 @@ void LinkEngine::drainFsmActions(double now) {
         // failure-mode drop (ARQ exhaustion, idle timeout) is resumable,
         // an operator disconnect is not. The FSM has already recorded an
         // idle timeout by the time this action drains.
+#ifdef SKW_HAVE_VOICE
+        dropSessionVoice(now);
+#endif
         DiscReason why = DiscReason::Normal;
         if (faultDisc_) {
           why = DiscReason::RetryExhausted;
@@ -1429,6 +1610,7 @@ void LinkEngine::drainFsmActions(double now) {
         maskDet_.emplace(cfg_.policy.family);
         txMask_ = CarrierMask();
         rxMask_ = CarrierMask();
+        unconfirmedMasks_.clear();
         pendingMaskEpoch_ = -1;
         applySessionTimers();
         AmcConfig ac;
@@ -1454,6 +1636,17 @@ void LinkEngine::drainFsmActions(double now) {
         // "effective -99 dB" until the first long DATA frame.
         if (lastRxQuality_.snrTrusted) amc_->onLocalSnr(lastRxQuality_.snrDb);
         pendingMode_ = -1;
+        queuedMode_.reset();
+        queuedCp_.reset();
+        sessionUp_ = true;
+#ifdef SKW_HAVE_CRYPTO
+        if ((cfg_.policy.caps & kCapEncryption) && !cryptoOn_) {
+          // Encryption was asked for here and this session does not have
+          // it. The capability bits that decided so are not authenticated.
+          SKW_WARN("session with %s is NOT encrypted", remoteCall_.c_str());
+          events_.push_back("EVT:CRYPTO CLEARTEXT");
+        }
+#endif
         lastCwAt_ = now;  // CW ID cadence restarts with the session
 #ifdef SKW_HAVE_CRYPTO
         epochRotateAt_ = now;
@@ -1475,7 +1668,7 @@ void LinkEngine::drainFsmActions(double now) {
             // token expired), so re-send from the last message boundary
             // it acknowledged. A DIFFERENT peer must never be handed
             // the old one's queued data.
-            if (remoteCall_ == resumeCtx_.remoteCall) {
+            if (remoteCall_ == pipelinePeer_) {
               replayPipelineForFreshPeer();
             } else {
               discardPausedPipeline();
@@ -1499,6 +1692,7 @@ void LinkEngine::drainFsmActions(double now) {
           // (The RESUMED branch above deliberately does not reset the
           // ARQ, and equally must not clear this.)
           msgEndSeq_.clear();
+          sentData_.clear();
           // Carry the handshake's measured round trip into the fresh
           // ARQ state. Without it the estimator cannot bootstrap: the
           // first data frames time out before any ACK can return, every
@@ -1507,6 +1701,11 @@ void LinkEngine::drainFsmActions(double now) {
           // the airtime-only floor forever.
           arqTx_.seedRtt(hsRttSec_);
           updateArqTimeout();
+        }
+        pipelinePeer_ = remoteCall_;
+        if (!heldForPeer_.empty()) {
+          protoTx_.submit(heldForPeer_, now);
+          heldForPeer_.clear();
         }
         break;
       }
@@ -1518,6 +1717,9 @@ void LinkEngine::drainFsmActions(double now) {
         // 45 Hz mistune left a permanent 22 Hz residual). Every signature
         // now acquires within +-55 Hz, so starting unshifted is safe.
         txShiftHz_ = 0.0;
+#ifdef SKW_HAVE_VOICE
+        dropSessionVoice(now);
+#endif
         // Drop stale DATA, but keep queued control frames: the teardown
         // handshake's own DISC_ACK is queued in this same drain and must
         // still transmit.
@@ -1528,6 +1730,16 @@ void LinkEngine::drainFsmActions(double now) {
                                     f.env.type == LinkType::Ack;
                            }),
             outQueue_.end());
+        // What is left still belongs to this session: it goes out on the
+        // session's family (tick() is about to restore the configured one,
+        // on which the peer would not hear its DISC_ACK) and under the
+        // session's key, which is about to be wiped.
+        for (auto& f : outQueue_) {
+          if (!f.family) f.family = cfg_.policy.family;
+#ifdef SKW_HAVE_CRYPTO
+          if (isSessionFrame(f.env.type)) sealControl(f);
+#endif
+        }
         // A FAILURE-mode drop with a live resume token pauses the whole
         // pipeline (proto queues, ARQ state) for a resumed reconnect; a
         // clean/intentional disconnect ends the session for real.
@@ -1543,12 +1755,17 @@ void LinkEngine::drainFsmActions(double now) {
         if (cryptoOn_) {
           crypto_.zeroize();
           cryptoOn_ = false;
+          pendingEpoch_ = 0;
           resumeCtx_.valid = false;
         }
 #endif
+        heldForPeer_.clear();  // that connect failed, or its session is over
         if (clean) resumeCtx_.valid = false;
         if (cfg_.cwId) cwPending_ = true;  // identify after the session
-        if (resumeCtx_.valid && (sessionCaps_ & kCapResume)) {
+        if (!sessionUp_ && pausedForResume_ && resumeCtx_.valid) {
+          // A connect attempt that never came up says nothing about the
+          // session still paused behind it: its context stays as it was.
+        } else if (resumeCtx_.valid && (sessionCaps_ & kCapResume)) {
           pausedForResume_ = true;
           resumeCtx_.mode = mode_;
           resumeCtx_.cp = cpMode_;
@@ -1557,6 +1774,7 @@ void LinkEngine::drainFsmActions(double now) {
         } else {
           discardPausedPipeline();
         }
+        sessionUp_ = false;
         ackPending_ = false;
         sessionId_ = 0;  // the next fresh session draws a new one
         break;
@@ -1656,36 +1874,9 @@ void LinkEngine::pumpData(double now) {
     f.env.type = LinkType::Data;
     f.env.sessionId = sessionId_;
     f.env.sequence = r->seq;
-    f.env.ackBase = arqRx_.ackBase();
-    // ARQ payloads are stored as [flags byte][wire segment] so the
-    // retransmission reproduces the original envelope flags.
-    f.env.flags = r->payload.empty() ? 0 : r->payload[0];
-    f.body = DataBody{r->rv,
-                      {r->payload.begin() + (r->payload.empty() ? 0 : 1),
-                       r->payload.end()}}
-                 .pack();
-#ifdef SKW_HAVE_CRYPTO
-    if (cryptoOn_) {
-      // Resend the ORIGINAL ciphertext (and the envelope fields it was
-      // authenticated with): the seq - and so the nonce - is the same,
-      // but rv and ackBase have moved, and re-sealing changed plaintext
-      // under one nonce is a GCM nonce reuse. Identical bytes also keep
-      // HARQ soft-combining working. (The receiver's retry statistics
-      // see rv 0 on these; only an epoch change re-seals - a new key is
-      // a new nonce space.)
-      auto it = sealedData_.find(r->seq);
-      if (it != sealedData_.end() && it->second.epoch == crypto_.epoch()) {
-        f.env.flags = it->second.flags;
-        f.env.ackBase = it->second.ackBase;
-        f.body = it->second.body;
-      } else {
-        f.env.flags |= kFlagEncrypted;
-        if (!sealPayload(f.env, f.body)) return;
-        sealedData_[r->seq] = {crypto_.epoch(), f.env.ackBase, f.env.flags,
-                               f.body};
-      }
-    }
-#endif
+    // Byte-identical to the first copy, whatever has moved since
+    // (sentData_). The repeat is flagged outside the codewords.
+    if (!stampData(f, r->payload)) return;
     // HARQ AUTO: IR when both peers advertise it - the retransmission
     // steps down to the same-constellation r1/2 mode (M9->M8, M11->M10)
     // and the receiver seeds systematic priors from the failed attempt.
@@ -1727,6 +1918,7 @@ void LinkEngine::pumpData(double now) {
     stored.reserve(1 + seg->bytes.size());
     stored.push_back(seg->flags);
     stored.insert(stored.end(), seg->bytes.begin(), seg->bytes.end());
+    const std::vector<uint8_t> first = stored;
     auto seq = arqTx_.send(std::move(stored), now);
     if (!seq) return;
     // Last fragment of a message: remember where it ends so the replay
@@ -1740,31 +1932,51 @@ void LinkEngine::pumpData(double now) {
     }
     OutFrame f;
     f.env.type = LinkType::Data;
-    f.env.flags = seg->flags;
     f.env.sessionId = sessionId_;
     f.env.sequence = *seq;
-    f.env.ackBase = arqRx_.ackBase();
-    f.body = DataBody{0, std::move(seg->bytes)}.pack();
-#ifdef SKW_HAVE_CRYPTO
-    if (cryptoOn_) {
-      f.env.flags |= kFlagEncrypted;
-      if (!sealPayload(f.env, f.body)) return;  // no key: never send
-      // Prune what the window has left behind, then remember this one
-      // for any retransmission (see the retransmit path).
-      if (auto oldest = arqTx_.oldestInFlight()) {
-        for (auto it = sealedData_.begin(); it != sealedData_.end();) {
-          it = seqDiff(it->first, *oldest) < 0 ? sealedData_.erase(it)
-                                                : std::next(it);
-        }
-      }
-      sealedData_[*seq] = {crypto_.epoch(), f.env.ackBase, f.env.flags,
-                           f.body};
+    // Forget what the window has left behind; whatever a wrapped counter
+    // left under this very sequence is another frame.
+    if (auto oldest = arqTx_.oldestInFlight()) {
+      std::erase_if(sentData_, [&](const auto& e) {
+        return seqDiff(e.first, *oldest) < 0;
+      });
     }
-#endif
+    sentData_.erase(*seq);
+    if (!stampData(f, first)) return;  // no key: never send
     f.sig = sigForMode(mode_);
     f.mode = mode_;
     outQueue_.push_back(std::move(f));
   }
+}
+
+// ARQ payloads are stored as [flags byte][wire segment], so every copy
+// carries the flags the segment was cut with.
+bool LinkEngine::stampData(OutFrame& f, std::span<const uint8_t> stored) {
+  uint16_t epoch = 0;
+#ifdef SKW_HAVE_CRYPTO
+  if (cryptoOn_) epoch = crypto_.epoch();
+#endif
+  auto it = sentData_.find(f.env.sequence);
+  if (it == sentData_.end() || it->second.epoch != epoch) {
+    f.env.flags = stored.empty() ? 0 : stored[0];
+    f.env.ackBase = arqRx_.ackBase();
+    DataBody d;
+    if (!stored.empty()) d.payload.assign(stored.begin() + 1, stored.end());
+    f.body = d.pack();
+#ifdef SKW_HAVE_CRYPTO
+    if (cryptoOn_) {
+      // Sealed once per epoch: a new key is a new nonce space.
+      f.env.flags |= kFlagEncrypted;
+      if (!sealPayload(f.env, f.body)) return false;
+    }
+#endif
+    sentData_[f.env.sequence] = {epoch, f.env.ackBase, f.env.flags, f.body};
+    return true;
+  }
+  f.env.flags = it->second.flags;
+  f.env.ackBase = it->second.ackBase;
+  f.body = it->second.body;
+  return true;
 }
 
 AckBody LinkEngine::makeAckBody() const {
@@ -1801,17 +2013,22 @@ bool LinkEngine::burstEndsWindow() const {
 
 std::vector<cfloat> LinkEngine::buildBurst(const OutFrame& f, bool poll) {
   const auto raw = packFrame(f.env, f.body);
-  return buildPhyBurst(raw, f.sig, f.mode, uint8_t(f.env.type),
-                       uint8_t(f.env.sequence & 0xFF), poll);
+  const uint8_t seqLow =
+      uint8_t(f.phySeqLow >= 0 ? f.phySeqLow : f.env.sequence & 0xFF);
+  return buildPhyBurst(raw, f.sig, f.mode, uint8_t(f.env.type), seqLow, poll,
+                       f.retx, f.family);
 }
 
 std::vector<cfloat> LinkEngine::buildPhyBurst(std::span<const uint8_t> payload,
                                               ChirpSig sig, int mode,
                                               uint8_t frameType,
-                                              uint8_t seqLow, bool poll) {
+                                              uint8_t seqLow, bool poll,
+                                              bool retx,
+                                              std::optional<Family> family) {
   TxFrameParams tp;
   tp.poll = poll;
-  tp.family = cfg_.policy.family;
+  tp.retx = retx;
+  tp.family = family.value_or(cfg_.policy.family);
   tp.sig = sig;
   tp.mode = mode;
   // Waveform consistency guard: the mode decides the waveform, and the
@@ -1829,7 +2046,7 @@ std::vector<cfloat> LinkEngine::buildPhyBurst(std::span<const uint8_t> payload,
   // Spread modes (M4-M7) skip masking: spreading already averages over
   // interference (LINK_ADAPTATION.md). Shared predicate with the receiver.
   if (modeUsesCarrierMask(mode) &&
-      txMask_.maskedCount(cfg_.policy.family) > 0) {
+      txMask_.maskedCount(tp.family) > 0) {
     tp.mask = &txMask_;
   }
   auto burst = buildFrameBaseband(tp);
@@ -1888,7 +2105,8 @@ void LinkEngine::updateArqTimeout() {
                         : robustTier ? robustCw_.target
                                      : 2) *
                            fpb;
-  dataBudget_ = dataPayloadBudget(mode_, fpb, cwTarget);
+  const size_t seal = sealBytes();
+  dataBudget_ = dataPayloadBudget(mode_, fpb, cwTarget, seal);
   if (robustTier) {
     // Airtime bound: a frame is the unit of retransmission, of the ARQ
     // timer and of a turn's minimum hold, none of which the goodput
@@ -1900,7 +2118,7 @@ void LinkEngine::updateArqTimeout() {
       probe.mode = mode_;
       probe.cpMode = cpMode_;
       std::vector<uint8_t> shape(static_cast<size_t>(fpb) *
-                                 (budget + dataFrameOverhead(fpb)));
+                                 (budget + dataFrameOverhead(fpb, seal)));
       probe.payload = shape;
       return frameAirtimeSec(probe);
     };
@@ -1910,18 +2128,19 @@ void LinkEngine::updateArqTimeout() {
     }();
     while (cwTarget > fpb * kRobustCwMin && frameAir(dataBudget_) > kAirCap) {
       cwTarget = std::max(fpb * kRobustCwMin, cwTarget / 2);
-      dataBudget_ = dataPayloadBudget(mode_, fpb, cwTarget);
+      dataBudget_ = dataPayloadBudget(mode_, fpb, cwTarget, seal);
     }
   }
   std::vector<uint8_t> seg(
-      static_cast<size_t>(fpb) * (dataBudget_ + dataFrameOverhead(fpb)));
+      static_cast<size_t>(fpb) * (dataBudget_ + dataFrameOverhead(fpb, seal)));
   TxFrameParams tp;
   tp.family = cfg_.policy.family;
   tp.sig = sigForMode(mode_);
   tp.mode = mode_;
   tp.cpMode = cpMode_;
   tp.payload = seg;
-  std::vector<uint8_t> ackSized(kAckBodyBytes + kFrameOverhead);
+  std::vector<uint8_t> ackSized(kAckBodyBytes + kFrameOverhead +
+                                controlTagBytes());
   TxFrameParams ta = tp;
   ta.payload = ackSized;
   // ACK transport (feedbackMode): session CSS mode below M4, M4 for the
@@ -2048,7 +2267,8 @@ void LinkEngine::applySessionTimers() {
   ka.family = cfg_.policy.family;
   ka.sig = mode_ <= 3 ? ChirpSig::Css : ChirpSig::Robust;
   ka.mode = mode_ <= 3 ? mode_ : 4;
-  const std::vector<uint8_t> kaShape(kEnvelopeBytes + 8);  // geometry: size only
+  const std::vector<uint8_t> kaShape(kEnvelopeBytes + 8 +
+                                     controlTagBytes());  // geometry: size only
   ka.payload = kaShape;
   TxFrameParams data;
   data.family = cfg_.policy.family;
@@ -2056,7 +2276,7 @@ void LinkEngine::applySessionTimers() {
   data.mode = mode_;
   data.cpMode = cpMode_;
   const std::vector<uint8_t> dataShape(dataPayloadBudget(mode_, 1, 2) +
-                                       dataFrameOverhead(1));
+                                       dataFrameOverhead(1, sealBytes()));
   data.payload = dataShape;
   const double air = std::max(frameAirtimeSec(ka), frameAirtimeSec(data));
   fsm_.setKeepaliveSec(std::min(std::max(idle / 3.0, 3.0 * air), idle / 2.0));
@@ -2080,8 +2300,9 @@ void LinkEngine::requestModeChange(int target, CpMode cp, double now) {
   // the TARGET mode (OFDM to OFDM): the AMC has already judged it
   // viable with margin, and a header-only frame that cannot cross at the
   // target says the data could not either - the missing MODE_ACK then
-  // correctly holds the promotion (it applies only on MODE_ACK; the one
-  // re-announcement rides the mode we are leaving). Riding the current
+  // correctly holds the promotion (until MODE_ACK, or until the second
+  // announcement, which rides the mode we are leaving, also goes
+  // unanswered: see the retry in tick()). Riding the current
   // mode made every NARROW M7 -> M8 step two robust 20.7 s frames, and
   // the ST2 NARROW floor spent more airtime on mode control than DATA.
   const int txMode = modeChangeTxMode(mode_, target);
@@ -2142,6 +2363,16 @@ void LinkEngine::requestModeChange(int target, CpMode cp, double now) {
   modeChangeDeadline_ = now + arqTx_.timeoutSec();
 }
 
+void LinkEngine::operatorModeChange(std::optional<int> mode,
+                                    std::optional<CpMode> cp, double now) {
+  if (pendingMode_ >= 0) {
+    if (mode) queuedMode_ = mode;
+    if (cp) queuedCp_ = cp;
+    return;  // tick() sends it once the exchange in flight is settled
+  }
+  requestModeChange(mode.value_or(mode_), cp.value_or(cpMode_), now);
+}
+
 bool LinkEngine::pinMode(int mode, double now) {
   if (fsm_.state() != FsmState::Connected || !amc_) return false;
   const int lowest = (sessionCaps_ & kCapCssTier) ? 0 : kFirstMode;
@@ -2162,7 +2393,7 @@ bool LinkEngine::pinMode(int mode, double now) {
     return true;
   }
   amc_->pin(uint8_t(mode), now);
-  requestModeChange(mode, cpMode_, now);
+  operatorModeChange(mode, std::nullopt, now);
   return true;
 }
 
@@ -2174,6 +2405,7 @@ void LinkEngine::unpinMode() {
     return;
   }
   if (amc_) amc_->unpin();
+  queuedMode_.reset();
 }
 
 bool LinkEngine::modePinned() const { return amc_ && amc_->pinned(); }
@@ -2376,6 +2608,16 @@ std::optional<std::vector<cfloat>> LinkEngine::tick(double now) {
         modeChangeDeadline_ = now + arqTx_.timeoutSec();
       }
     }
+    if (pendingMode_ < 0 && (queuedMode_ || queuedCp_)) {
+      const int target = queuedMode_.value_or(mode_);
+      const CpMode cp = queuedCp_.value_or(cpMode_);
+      // The exchange that just finished told the AMC the mode it applied;
+      // a queued pin is the mode it must hold.
+      if (queuedMode_ && amc_) amc_->pin(uint8_t(target), now);
+      queuedMode_.reset();
+      queuedCp_.reset();
+      requestModeChange(target, cp, now);
+    }
 #ifdef SKW_HAVE_CRYPTO
     // Automatic rotation (SECURITY.md): every 2^20 frames or 4 hours -
     // frames sealed SINCE the last rotation (framesSealed() is a lifetime
@@ -2508,6 +2750,7 @@ std::optional<std::vector<cfloat>> LinkEngine::tick(double now) {
             f.env.sessionId = sessionId_;
             f.env.sequence = req->probeId;
             f.env.ackBase = arqRx_.ackBase();
+            f.phySeqLow = req->probeId;
             f.body = ProbeBody{req->probeId, uint8_t(req->mode)}.pack();
             f.sig = sigForMode(req->mode);
             f.mode = req->mode;
@@ -2662,7 +2905,10 @@ std::optional<std::vector<cfloat>> LinkEngine::tick(double now) {
     // a lost grant is exactly when the slow grant-retry path would
     // otherwise strand us.
     const double reclaimSec = std::max(12.0, 2.0 * turnHandoffSec());
-    if (turnDataWaiting()) {
+    if (!turnDataWaiting()) {
+      turnWorkSince_ = -1.0;
+    } else {
+      if (turnWorkSince_ < 0.0) turnWorkSince_ = now;
       if (turnRole_ == TurnRole::Irs && isInitiator_ &&
           (lastDataRxAt_ <= 0.0 || now - lastDataRxAt_ > reclaimSec) &&
           now - roleSince_ > reclaimSec) {
@@ -2670,11 +2916,14 @@ std::optional<std::vector<cfloat>> LinkEngine::tick(double now) {
         setTurnRole(TurnRole::Iss, now);
       } else if (turnRole_ == TurnRole::Iss && !isInitiator_ &&
                  !grantAwaitingData_ &&
-                 (arqTx_.lastProgressAt() < 0.0 ||
-                  now - arqTx_.lastProgressAt() > reclaimSec) &&
+                 now - std::max(arqTx_.lastProgressAt(), turnWorkSince_) >
+                     reclaimSec &&
                  now - roleSince_ > reclaimSec) {
         // Responder holding the sending role but delivering nothing:
-        // relinquish so the initiator (master) can reclaim cleanly.
+        // relinquish so the initiator (master) can reclaim cleanly. Only
+        // time with something to deliver counts: measured from the last
+        // progress alone, any pause in the traffic read as failure and the
+        // first new data gave the turn away to a station with none.
         setTurnRole(TurnRole::Irs, now);
       }
     }
@@ -2906,7 +3155,6 @@ std::optional<std::vector<cfloat>> LinkEngine::tick(double now) {
   ctrlWaitStart_ = -1.0;
   ctrlJitterUntil_ = 0.0;
   if (pick->env.type == LinkType::Data) {
-    ackDeferredAt_ = -1.0;  // this frame's envelope carries the ack floor
     ctrlRun_ = 0;
     dataQueuedSince_ = -1.0;  // the anti-starvation clock rearms fresh
   } else if (!usesVoiceSequence(pick->env.type)) {
@@ -2964,14 +3212,26 @@ std::optional<std::vector<cfloat>> LinkEngine::tick(double now) {
       peerModeAutoSends_ = 0;
     }
   }
+  // A deferred ACK is redeemed only by an envelope that carries the CURRENT
+  // floor; a resent frame repeats the one it first went out with.
+  auto noteAckCarried = [&](const OutFrame& d) {
+    if (d.env.ackBase == arqRx_.ackBase()) ackDeferredAt_ = -1.0;
+  };
   // MAC burst container: pack consecutive DATA frames of the same
   // mode/signature into one PHY frame (one preamble/sync/header for the
   // whole burst). Control frames always travel solo.
   const int quota = framesPerBurst(f.mode);
   if (f.env.type == LinkType::Data && quota > 1 && !outQueue_.empty()) {
     std::vector<OutFrame> group;
+    auto entryBytes = [](const OutFrame& d) {
+      return 2 + kFrameOverhead + d.body.size();
+    };
+    size_t groupBytes = entryBytes(f);
     group.push_back(std::move(f));
+    // Frames cut for another mode's budget can be larger than this one's
+    // share of the PHY payload: the container closes early instead.
     while (int(group.size()) < quota && !outQueue_.empty() &&
+           groupBytes + entryBytes(outQueue_.front()) <= kMaxPhyPayloadBytes &&
            outQueue_.front().env.type == LinkType::Data &&
            outQueue_.front().mode == group[0].mode &&
            outQueue_.front().sig == group[0].sig) {
@@ -2981,6 +3241,7 @@ std::optional<std::vector<cfloat>> LinkEngine::tick(double now) {
       // figure came about - it undercounted by the container fill).
       turnBytes_ += outQueue_.front().body.size();
       ++turnFrames_;
+      groupBytes += entryBytes(outQueue_.front());
       group.push_back(std::move(outQueue_.front()));
       outQueue_.pop_front();
     }
@@ -2993,9 +3254,15 @@ std::optional<std::vector<cfloat>> LinkEngine::tick(double now) {
     if (group.size() > 1) {
       std::vector<uint8_t> payload;
       for (auto& g : group) {
+        // Containers are never combined (they repack), so a cleartext copy
+        // may carry the current floor. A sealed one is bound to its own.
+        if (!(g.env.flags & kFlagEncrypted)) g.env.ackBase = arqRx_.ackBase();
+        noteAckCarried(g);
         auto raw = packFrame(g.env, g.body);
-        payload.push_back(uint8_t(raw.size() & 0xFF));
-        payload.push_back(uint8_t(raw.size() >> 8));
+        const uint16_t prefix =
+            uint16_t(raw.size() | (g.retx ? kContainerRetxBit : 0));
+        payload.push_back(uint8_t(prefix & 0xFF));
+        payload.push_back(uint8_t(prefix >> 8));
         payload.insert(payload.end(), raw.begin(), raw.end());
       }
       auto burst = buildPhyBurst(payload, group[0].sig, group[0].mode,
@@ -3011,6 +3278,13 @@ std::optional<std::vector<cfloat>> LinkEngine::tick(double now) {
     }
     f = std::move(group[0]);
   }
+  if (f.env.type == LinkType::Data) noteAckCarried(f);
+#ifdef SKW_HAVE_CRYPTO
+  if (isSessionFrame(f.env.type) && f.env.type != LinkType::Data &&
+      !usesVoiceSequence(f.env.type) && !sealControl(f)) {
+    return std::nullopt;
+  }
+#endif
   auto solo = buildBurst(f, f.env.type == LinkType::Data && burstEndsWindow());
   static const bool soloDbg = getenv("SKW_PROTO_DEBUG") != nullptr;
   if (f.env.type == LinkType::Data && quota > 1 && soloDbg) {
@@ -3094,6 +3368,30 @@ bool LinkEngine::rxBurst(std::span<const cfloat> samples, double now,
       }
     }
   }
+  // MASK_ACK LOST: the peer may already transmit with a mask we announced
+  // and never saw confirmed (unconfirmedMasks_). Only a complete, failed
+  // payload that a mask could explain pays for the extra attempts; HARQ is
+  // left out, the first attempt already stored this reception.
+  if (res && !res->payloadOk && finalAttempt && !unconfirmedMasks_.empty() &&
+      fsm_.state() == FsmState::Connected &&
+      modeUsesCarrierMask(int(res->header.mode))) {
+    for (const CarrierMask& m : std::vector<CarrierMask>(unconfirmedMasks_)) {
+      if (m == rxMask_) continue;
+      RxStage st = RxStage::NoDetect;
+      auto alt = receiveFrame(rxFamily, samples, &st, nullptr, &m,
+                              wantConstellation_);
+      if (!alt || !alt->payloadOk) continue;
+      if (pendingMaskEpoch_ >= 0 && m == pendingRxMask_) {
+        pendingMaskEpoch_ = -1;  // as good as the MASK_ACK
+        maskCooldownUntil_ = now + 20.0;
+      }
+      confirmRxMask(m);
+      res = std::move(alt);
+      stage = st;
+      harq_.dropFrame(res->header.frameType, res->header.seqLow);
+      break;
+    }
+  }
   rxFamily_ = rxFamily;
   // Header-implied airtime for the worker's burst-end finalization. Reset
   // per call so a stale value from an earlier capture can never be
@@ -3146,7 +3444,10 @@ bool LinkEngine::rxBurst(std::span<const cfloat> samples, double now,
     ++constellationSeq_;
   }
   if (res) lastRxWasCss_ = res->sig == ChirpSig::Css;
-  if (res && (res->payloadOk || finalAttempt) && maskDet_ &&
+  // Channel evidence is about the path to our PEER: another station's CQ
+  // or broadcast says nothing about it.
+  const bool peerBurst = res && burstFromSessionPeer(*res);
+  if (peerBurst && (res->payloadOk || finalAttempt) && maskDet_ &&
       fsm_.state() == FsmState::Connected && mode_ >= 8 &&
       !res->carrierSnrDb.empty()) {
     maskDet_->onSnapshot(res->carrierSnrDb, now);
@@ -3157,7 +3458,7 @@ bool LinkEngine::rxBurst(std::span<const cfloat> samples, double now,
   // channel (churn trace, M10/M12 frames marked ok=0). The peak-hold
   // then kept that reading and forced a LONG CP - a capacity loss on a
   // channel that needed none.
-  if (res && res->payloadOk && fsm_.state() == FsmState::Connected) {
+  if (peerBurst && res->payloadOk && fsm_.state() == FsmState::Connected) {
     // Peak-hold with slow decay: the CP must cover the WORST spread the
     // channel presents, and under Rayleigh fading the instantaneous tap
     // extent collapses whenever the far tap fades - a plain EMA (or any
@@ -3196,7 +3497,7 @@ bool LinkEngine::rxBurst(std::span<const cfloat> samples, double now,
   // Channel-character evidence. Only FINAL attempts count as failures -
   // a truncated ladder try is not a channel verdict (the same rule the
   // AMC and mask detector use).
-  if (res && fsm_.state() == FsmState::Connected &&
+  if (peerBurst && fsm_.state() == FsmState::Connected &&
       (res->payloadOk || finalAttempt)) {
     chanClass_.onFrame(res->snrDb, res->delaySpreadMs, res->pilotStability,
                        res->payloadOk, cfg_.policy.family);
@@ -3221,7 +3522,8 @@ bool LinkEngine::rxBurst(std::span<const cfloat> samples, double now,
     }
   }
   if (!res || !res->payloadOk) {
-    if (amc_ && stage == RxStage::Ok && finalAttempt) {
+    if (amc_ && stage == RxStage::Ok && finalAttempt &&
+        (peerBurst || fsm_.state() != FsmState::Connected)) {
       amc_->onFrameResult(false, false, now);
     }
     // EXPLICIT NAK (PACTOR's CS-NAK). A DATA-class burst whose PHY
@@ -3275,23 +3577,69 @@ bool LinkEngine::rxBurst(std::span<const cfloat> samples, double now,
     size_t off = 0;
     const auto& pl = res->payload;
     while (off + 2 <= pl.size()) {
-      const size_t len = size_t(pl[off]) | (size_t(pl[off + 1]) << 8);
+      const uint16_t prefix = uint16_t(pl[off] | (pl[off + 1] << 8));
+      const size_t len = prefix & kContainerLenMask;
       off += 2;
       if (len == 0 || off + len > pl.size()) break;
       auto inner = parseFrame({pl.data() + off, len});
       off += len;
-      if (inner) onFrame(*inner, q, now);
+      if (inner) onFrame(*inner, q, now, (prefix & kContainerRetxBit) != 0);
     }
     return true;
   }
   auto parsed = parseFrame(res->payload);
   if (!parsed) return true;  // frame decoded; envelope just isn't ours
-  onFrame(*parsed, q, now);
+  onFrame(*parsed, q, now, res->header.retx);
   return true;
 }
 
-void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
-                         double now) {
+bool LinkEngine::fromSessionPeer(const ParsedFrame& f) const {
+  if (fsm_.state() == FsmState::Idle) return true;
+  switch (f.env.type) {
+    case LinkType::Call: {
+      auto c = CallBody::parse(f.body);
+      return c && c->srcCall == remoteCall_ &&
+             c->dstCall == cfg_.policy.ownCall;
+    }
+    case LinkType::Cq:
+    case LinkType::Beacon:
+    case LinkType::BcastData:
+    case LinkType::BcastVoice:
+      return false;
+    case LinkType::CallAck:  // carries no address: gated by state
+      return fsm_.state() == FsmState::Calling;
+    case LinkType::Start:
+    case LinkType::ResumeReq:
+      if (fsm_.state() == FsmState::CallAnswered) return true;
+      break;  // a repeat, once the session is up: its id must match
+    default:
+      break;
+  }
+  return f.env.sessionId == sessionId_;
+}
+
+bool LinkEngine::burstFromSessionPeer(const RxFrameResult& res) const {
+  if (fsm_.state() == FsmState::Idle) return true;
+  if (!res.payloadOk) {
+    // No envelope to read: only the types a peer never sends in session.
+    return res.header.frameType == kBurstContainerFrameType ||
+           (isKnownLinkType(res.header.frameType) &&
+            isSessionFrame(LinkType(res.header.frameType)));
+  }
+  std::span<const uint8_t> raw(res.payload);
+  if (res.header.frameType == kBurstContainerFrameType) {
+    if (raw.size() < 2) return false;
+    const size_t len = size_t(raw[0] | (raw[1] << 8)) & kContainerLenMask;
+    if (raw.size() < 2 + len) return false;
+    raw = raw.subspan(2, len);
+  }
+  const auto f = parseFrame(raw);
+  return f && fromSessionPeer(*f);
+}
+
+void LinkEngine::onFrame(const ParsedFrame& in, const QualityMeasurement& q,
+                         double now, bool retx) {
+  ParsedFrame f = in;
   static const bool frDbg = getenv("SKW_FRAME_DEBUG") != nullptr;
   if (frDbg) {
     fprintf(stderr, "%s RXFRM t=%.1f type=%d seq=%u\n",
@@ -3309,13 +3657,33 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
                        f.env.sessionId != sessionId_)) {
     return;
   }
+  bool replayedData = false;
+#ifdef SKW_HAVE_CRYPTO
+  // AUTHENTICATE FIRST. Everything below - the ack floor, the idle clock,
+  // the TX frequency, every control handler - acts on this frame.
+  if (sessionFrame) {
+    const auto opened = openSessionFrame(f);
+    if (!opened) return;
+    replayedData = opened->replay;
+    if (cryptoOn_ && pendingEpoch_ != 0 &&
+        crypto_.lastRxEpoch() == pendingEpoch_) {
+      completeRotation(now);
+    }
+  }
+#else
+  if (sessionFrame && (f.env.flags & kFlagEncrypted)) return;
+#endif
+  // Frames of other stations (CQ, broadcasts, someone else's handshake)
+  // reach their handlers but say nothing about our peer: they used to move
+  // the TX frequency, the SNR the ladder steers on, and the idle clock.
+  const bool fromPeer = fromSessionPeer(f);
   // The peer's SNR report (ACK snrHalfDb) and the AMC read this: keep
   // the last MEASURED figure, not a short frame's seed guess.
-  if (q.snrTrusted || !haveTrustedRxQuality_) {
+  if (fromPeer && (q.snrTrusted || !haveTrustedRxQuality_)) {
     lastRxQuality_ = q;
     haveTrustedRxQuality_ = haveTrustedRxQuality_ || q.snrTrusted;
   }
-  if (fsm_.state() == FsmState::Connected) {
+  if (fromPeer && fsm_.state() == FsmState::Connected) {
     peerCfoHz_ = q.cfoHz;
     peerCfoAt_ = now;
   }
@@ -3323,11 +3691,9 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
   // Idle-disconnect liveness: refreshed by session traffic, and NOT by
   // pre-session CALL frames - a dead peer's reconnect attempts used to
   // keep the stale session alive forever (half of the reconnect
-  // deadlock handled in the Call case below). Everything except CALL
-  // refreshes: gating on exact sessionId regressed one-way transfer
-  // outright (ACKs ride containers whose envelope id can differ
-  // legitimately across resume epochs).
-  if (f.env.type != LinkType::Call) fsm_.rxTraffic(now);
+  // deadlock handled in the Call case below), and neither may a third
+  // station's CQ or broadcast.
+  if (fromPeer && f.env.type != LinkType::Call) fsm_.rxTraffic(now);
 
   // Piggybacked ack_base (PROTOCOL.md link envelope, bytes 6-7). Every
   // session frame carries the peer's cumulative receive floor; consuming
@@ -3344,8 +3710,8 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
     arqTx_.onPiggybackAck(f.env.ackBase, now);
   }
 
-  probeGate_.onFrameObserved();
-  if (amc_ && fsm_.state() == FsmState::Connected) {
+  if (fromPeer) probeGate_.onFrameObserved();
+  if (fromPeer && amc_ && fsm_.state() == FsmState::Connected) {
     if (q.snrTrusted) {
       amc_->onLocalSnr(q.snrDb);
       // One advisor sample and one evaluation per new measurement (see
@@ -3424,6 +3790,11 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
       if (!ack || fsm_.state() != FsmState::Calling) return;
       noteHandshakeRtt(now);
       lastCallAck_ = *ack;
+      if (cfg_.policy.requireEncryption &&
+          !(cfg_.policy.caps & ack->caps & kCapEncryption)) {
+        refuseUnencrypted(now);
+        break;
+      }
       onCfoReport(ack->cfoHalfHz * 0.5);
       fsm_.rxCallAck(now);
       break;
@@ -3449,6 +3820,11 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
       auto r = evaluateStart(cfg_.policy, lastCall_, *start, q);
       bool ok = std::holds_alternative<StartAckBody>(r);
       if (!ok) pendingNakReason_ = std::get<StartNakBody>(r).reason;
+      if (pendingNakReason_ == StartNakReason::EncryptionRequired && !ok) {
+        SKW_WARN("session from %s refused: encryption is required and was "
+                 "not agreed", lastCall_.srcCall.c_str());
+        events_.push_back("EVT:CRYPTO REQUIRED");
+      }
 #ifdef SKW_HAVE_CRYPTO
       cryptoOn_ = false;
       pendingKexResponse_.clear();
@@ -3472,9 +3848,7 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
           pendingNakReason_ = StartNakReason::AuthFailed;
         } else {
           cryptoOn_ = true;
-          txSeqHi_ = {};
-          rxSeqHi_ = {};
-          sealedData_.clear();
+          resetCryptoSequences();
         }
       }
 #endif
@@ -3512,14 +3886,19 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
           return;
         }
         cryptoOn_ = true;
-        txSeqHi_ = {};
-        rxSeqHi_ = {};
-        sealedData_.clear();
+        resetCryptoSequences();
       }
 #endif
-      mode_ = ack->finalMode;
-      // The responder's cap binds our AMC as well (it can only lower ours).
-      sessionMaxMode_ = std::min<int>(ack->maxMode, cfg_.policy.maxMode);
+      {
+        // The responder may only LOWER what we proposed, and never below
+        // the ladder this session has (M0-M3 need the CSS tier).
+        const int lowest = (sessionCaps_ & kCapCssTier) ? 0 : kFirstMode;
+        sessionMaxMode_ = std::max(
+            lowest, std::min<int>(ack->maxMode, cfg_.policy.maxMode));
+        mode_ = std::clamp<int>(
+            ack->finalMode, lowest,
+            std::max(lowest, std::min(startProposal_, sessionMaxMode_)));
+      }
       if (ack->hasResumeToken && (sessionCaps_ & kCapResume)) {
         resumeCtx_.valid = true;
         resumeCtx_.token = ack->resumeToken;
@@ -3578,6 +3957,9 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
             break;
           case StartNakReason::AuthFailed: why = "authentication failed"; break;
           case StartNakReason::ResumeInvalid: why = "resume token invalid"; break;
+          case StartNakReason::EncryptionRequired:
+            why = "encryption required there";
+            break;
         }
         SKW_WARN("peer refused our START: %s (reason %u)", why,
                  unsigned(nak->reason));
@@ -3588,9 +3970,19 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
     }
     case LinkType::ResumeReq: {
       auto rr = ResumeReqBody::parse(f.body);
-      if (!rr || fsm_.state() != FsmState::CallAnswered) return;
+      if (!rr) return;
+      if (fsm_.state() == FsmState::Connected && !isInitiator_ && resumed_ &&
+          !lastResumeAckBody_.empty() && f.env.sessionId == sessionId_ &&
+          rr->token == resumeCtx_.token) {
+        // Repeated request: our RESUME_ACK was lost. Same answer, as for a
+        // duplicate START.
+        queueControl(LinkType::ResumeAck, lastResumeAckBody_, hsSig(),
+                     hsMode());
+        return;
+      }
+      if (fsm_.state() != FsmState::CallAnswered) return;
       sessionId_ = f.env.sessionId;  // a resume continues the session id
-      const bool ok = resumeCtx_.valid &&
+      const bool ok = resumeCtx_.valid && !cfg_.policy.requireEncryption &&
                       rr->token == resumeCtx_.token &&
                       lastCall_.srcCall == resumeCtx_.remoteCall &&
                       cfg_.policy.family == resumeCtx_.family &&
@@ -3622,27 +4014,10 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
       break;
     }
     case LinkType::Data: {
-#ifdef SKW_HAVE_CRYPTO
-      std::vector<uint8_t> opened;
-      const uint8_t* bodyPtr = f.body.data();
-      size_t bodyLen = f.body.size();
-      if (cryptoOn_) {
-        if (!(f.env.flags & kFlagEncrypted)) return;  // downgrade attempt
-        opened = f.body;
-        if (!openPayload(f.env, opened)) {
-          ++framesFailed_;  // tag or replay failure
-          return;
-        }
-        bodyPtr = opened.data();
-        bodyLen = opened.size();
-      } else if (f.env.flags & kFlagEncrypted) {
-        return;  // encrypted frame with no session crypto: ignore
-      }
-      auto d = DataBody::parse({bodyPtr, bodyLen});
-#else
-      auto d = DataBody::parse(f.body);
-#endif
-      if (!d || fsm_.state() != FsmState::Connected) return;
+      if (fsm_.state() != FsmState::Connected) return;
+      auto d = replayedData ? std::optional<DataBody>(DataBody{})
+                            : DataBody::parse(f.body);
+      if (!d) return;
       // (Responder mode adoption from the DATA header was tried here
       // 2026-09-05 and removed: across a 900 s half-duplex churn soak with
       // ten mode changes it never fired once - apply-at-announce plus the
@@ -3672,7 +4047,17 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
       stored.reserve(1 + d->payload.size());
       stored.push_back(f.env.flags & kFlagMoreFragments);
       stored.insert(stored.end(), d->payload.begin(), d->payload.end());
-      const auto acc = arqRx_.onData(f.env.sequence, std::move(stored));
+      const uint16_t baseBefore = arqRx_.ackBase();
+      const auto acc =
+          replayedData ? ArqRx::Accept::Duplicate
+                       : arqRx_.onData(f.env.sequence, std::move(stored));
+      // Soft bits of this frame are spent, and any held under a sequence
+      // that has only now come within the sender's reach belong to the
+      // frame 256 before it (a spurious repeat that failed to decode).
+      harq_.dropFrame(uint8_t(LinkType::Data), uint8_t(f.env.sequence));
+      for (uint16_t s = baseBefore; s != arqRx_.ackBase(); ++s) {
+        harq_.dropFrame(uint8_t(LinkType::Data), uint8_t(s + 1 + kArqSpan));
+      }
       // A retransmission counts as channel evidence only when it is the
       // FIRST copy to arrive (the earlier copies were lost). A duplicate
       // means the original was received and the retransmit was
@@ -3683,7 +4068,7 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
       // above the 0.15 promotion gate (churn seed 11).
       if (amc_) {
         const bool duplicate = acc == decltype(acc)::Duplicate;
-        amc_->onFrameResult(d->rv > 0 && !duplicate, true, now);
+        amc_->onFrameResult(retx && !duplicate, true, now);
       }
       static const bool protoDbg = getenv("SKW_PROTO_DEBUG") != nullptr;
       if (protoDbg) {
@@ -3728,13 +4113,14 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
         const uint8_t want = a->rxFlags & kRxFlagModeMask;
         if (want == kRxModeAuto) {
           if (amc_->pinned()) amc_->unpin();
+          queuedMode_.reset();
         } else {
           const int lowest = (sessionCaps_ & kCapCssTier) ? 0 : kFirstMode;
           if (int(want) >= lowest && int(want) <= sessionMaxMode_ &&
               int(want) < kNumModes &&
               (!amc_->pinned() || amc_->mode() != want)) {
             amc_->pin(want, now);
-            requestModeChange(int(want), cpMode_, now);
+            operatorModeChange(int(want), std::nullopt, now);
           }
         }
       }
@@ -3773,6 +4159,15 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
       // leave a stale grant pending.
       if (turnSchedActive()) {
         breakReqPending_ = (a->rxFlags & kRxFlagBreakReq) != 0;
+        // Only a listener asks for the turn. If we are listening too, and
+        // have not just granted it, there is no sender: the initiator
+        // takes the role, and grants it at once when it has no data of its
+        // own. (Its other reclaim rule needs data, so a responder that
+        // yielded to an idle initiator waited until the session died.)
+        if (breakReqPending_ && isInitiator_ &&
+            turnRole_ == TurnRole::Irs && !grantAwaitingData_) {
+          setTurnRole(TurnRole::Iss, now);
+        }
       }
       arqTx_.onAck(*a, now);
       break;
@@ -3785,6 +4180,10 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
       // unacknowledged. The initiator's AMC is capped by the same figure,
       // so this only stops a peer that ignores it.
       if (int(mc->targetMode) > sessionMaxMode_) return;
+      // Nor below the ladder this session has (M0-M3 need the CSS tier).
+      if (int(mc->targetMode) < kFirstMode && !(sessionCaps_ & kCapCssTier)) {
+        return;
+      }
       // Demote-echo on the ROBUST transport; promote-echo rides the
       // target, as the announcement did (OFDM to OFDM: a CSS session's
       // first step up still echoes at its own CSS mode).
@@ -3879,7 +4278,7 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
           ma->epoch != uint8_t(pendingMaskEpoch_)) {
         return;
       }
-      rxMask_ = pendingRxMask_;  // peer now zeroes these toward us
+      confirmRxMask(pendingRxMask_);  // peer now zeroes these toward us
       pendingMaskEpoch_ = -1;
       maskCooldownUntil_ = lastNow_ + 20.0;  // space successive epochs
       break;
@@ -3892,11 +4291,7 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
         // The responder's echo: it has switched, so we may too.
         if (pendingEpoch_ != 0 &&
             ku->newEpoch == uint8_t(pendingEpoch_ & 0xFF)) {
-          crypto_.setEpoch(pendingEpoch_);
-          pendingEpoch_ = 0;
-          keyUpdateSentAt_ = -1.0;
-          epochRotateAt_ = now;
-          sealedAtRotate_ = crypto_.framesSealed();
+          completeRotation(now);
         }
         return;
       }
@@ -3923,7 +4318,8 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
       if (!(sessionCaps_ & kCapVoice) || bvOpen_) return;  // not negotiated
       // Accept at what our transport can carry (never above the peer's
       // proposal): the responder may only lower it.
-      auto plan = planVoiceStream(cfg_.policy.family, mode_, cpMode_, vo->codec);
+      auto plan = planVoiceStream(cfg_.policy.family, mode_, cpMode_, vo->codec,
+                                  sealBytes());
       if (!plan) return;  // cannot carry voice here: stay silent
       voicePlan_ = *plan;
       voiceEnc_.setCodec(plan->codec);
@@ -3961,14 +4357,8 @@ void LinkEngine::onFrame(const ParsedFrame& f, const QualityMeasurement& q,
       drainVoiceActions(now);
       break;
     case LinkType::VoiceData: {
-      std::vector<uint8_t> body = f.body;
-#ifdef SKW_HAVE_CRYPTO
-      if (cryptoOn_) {
-        if (!(f.env.flags & kFlagEncrypted)) return;
-        if (!openPayload(f.env, body)) return;
-      }
-#endif
-      auto vd = VoiceDataBody::parse(body);
+      if (fsm_.state() != FsmState::Connected) return;
+      auto vd = VoiceDataBody::parse(f.body);
       if (!vd) return;
       // Gaps in the VOICE sequence space conceal; they are never NAKed.
       if (haveVoiceRxSeq_) {

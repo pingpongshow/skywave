@@ -1173,3 +1173,280 @@ TEST_CASE(m2_arq_exhaustion_reports_link_lost) {
   CHECK(p.a.lastDiscCause() == FsmDiscCause::LinkLost);
   CHECK(p.a.hasResumeContext());
 }
+namespace {
+
+// One control frame as the peer of session `sid` would send it.
+std::vector<cfloat> controlBurst(uint16_t sid, LinkType t,
+                                 const std::vector<uint8_t>& body) {
+  LinkEnvelope env;
+  env.type = t;
+  env.sessionId = sid;
+  const auto raw = packFrame(env, body);
+  TxFrameParams tp;
+  tp.family = Family::Wide;
+  tp.sig = ChirpSig::Robust;
+  tp.mode = 4;
+  tp.frameType = uint8_t(t);
+  tp.payload = raw;
+  return padded(buildFrameBaseband(tp));
+}
+
+double airSec(const std::optional<std::vector<cfloat>>& b) {
+  return b ? double(b->size()) / kFsBaseband : 0.0;
+}
+
+}  // namespace
+
+// Every resend changed the rv byte inside the payload, hence the CRC and
+// all parity: the "chase" copies were different codewords and their LLRs
+// cancelled. A resend must be the same bytes; only the PHY header differs.
+TEST_CASE(m2_retransmission_repeats_the_codewords) {
+  Pair p(25.0, 4141);
+  CHECK(p.connect());
+  for (int i = 0; i < 40; ++i) p.step();
+  p.a.sendData(noiseBlob(60, 1));
+  std::vector<RxFrameResult> copies;
+  std::vector<std::vector<cfloat>> audio;
+  for (int i = 0; i < 4000 && copies.size() < 3; ++i) {
+    auto bA = p.a.tick(p.now);
+    if (bA) {
+      auto r = receiveFrame(Family::Wide, padded(*bA));
+      if (r && r->header.frameType == uint8_t(LinkType::Data)) {
+        copies.push_back(*r);
+        audio.push_back(padded(*bA));
+      }
+    }
+    p.now += 0.05 + airSec(bA);
+  }
+  CHECK_EQ(int(copies.size()), 3);
+  CHECK(copies[0].payload == copies[1].payload);
+  CHECK(copies[0].payload == copies[2].payload);
+  CHECK(!copies[0].header.retx);
+  CHECK(copies[1].header.retx);
+  CHECK(copies[2].header.retx);
+
+  // The receiver counts the repeat as one, and once it has the frame it
+  // keeps no soft bits of it: not from a late, undecodable copy either,
+  // once the sequence has come round far enough to be reused.
+  const double r0 = p.b.retryRatio();
+  p.b.rxBurst(audio[1], p.now);
+  CHECK(p.b.retryRatio() > r0);
+  CHECK_EQ(int(p.b.takeReceivedData().size()), 60);
+  ChansimParams cp = p.chanAB;
+  cp.snr3kDb = floorDb(Family::Wide, int(copies[2].header.mode)) - 4.0;
+  p.b.rxBurst(Chansim::run(cp, audio[2]), p.now);
+  CHECK(p.b.harqEntries() > 0);
+  CHECK(p.a.pinMode(8, p.now));
+  const auto blob = noiseBlob(60 * 1024, 2);  // over 256 frames at M8
+  p.a.sendData(blob);
+  size_t got = 0;
+  for (int i = 0; i < 8000 && got < blob.size(); ++i) {
+    p.step();
+    got += p.b.takeReceivedData().size();
+  }
+  CHECK_EQ(int(got), int(blob.size()));
+  CHECK_EQ(int(p.b.harqEntries()), 0);
+}
+
+// A pause longer than the no-progress limit read as a dead sending role:
+// the responder's next message made it hand the turn to an initiator with
+// nothing to send, and the exchange stood still.
+TEST_CASE(m2_responder_keeps_the_turn_after_a_pause) {
+  Pair p(25.0, 4242);
+  CHECK(p.connect());
+  for (int k = 0; k < 4; ++k) {
+    const auto msg = noiseBlob(200, 50 + uint64_t(k));
+    p.b.sendData(msg);
+    const double t0 = p.now;
+    std::vector<uint8_t> got;
+    for (int i = 0; i < 4000 && got.size() < msg.size(); ++i) {
+      p.step();
+      auto d = p.a.takeReceivedData();
+      got.insert(got.end(), d.begin(), d.end());
+      if (p.a.state() != FsmState::Connected) break;
+    }
+    std::printf("message %d after a pause: %.1f s\n", k, p.now - t0);
+    CHECK(got == msg);
+    CHECK(p.now - t0 < 25.0);
+    for (const double until = p.now + 45.0; p.now < until;) p.step();
+  }
+}
+
+// Two listeners: only a listener asks for the turn, so an initiator that is
+// listening too takes the role. It used to do so only with data of its own,
+// and the pair sat still until the session idled out.
+TEST_CASE(m2_break_request_wakes_a_listening_initiator) {
+  Pair p(25.0, 4252);
+  CHECK(p.connect());
+  const auto msg = noiseBlob(200, 60);
+  p.b.sendData(msg);
+  size_t got = 0;
+  for (int i = 0; i < 4000 && got < msg.size(); ++i) {
+    p.step();
+    got += p.a.takeReceivedData().size();
+  }
+  CHECK(!p.a.turnIss());  // B holds the turn, its DATA confirmed the grant
+  AckBody ack;
+  ack.rxFlags = kRxFlagBreakReq;
+  p.a.rxBurst(controlBurst(p.a.sessionId(), LinkType::Ack, ack.pack()), p.now);
+  CHECK(p.a.turnIss());
+}
+
+// Another station's CQ is not evidence about our peer: it used to retune
+// our transmitter, replace the SNR the ladder steers on, and keep a dead
+// session alive.
+TEST_CASE(m2_other_stations_do_not_touch_the_session) {
+  Pair p(25.0, 4343);
+  CHECK(p.connect());
+  for (int i = 0; i < 60; ++i) p.step();
+  LinkEngine c(Pair::makeCfg("N0XYZ", Family::Wide));
+  c.sendCq();
+  std::optional<std::vector<cfloat>> cq;
+  for (int i = 0; i < 40 && !cq; ++i) cq = c.tick(p.now + 0.05 * i);
+  CHECK(cq.has_value());
+  ChansimParams cp = p.chanAB;
+  cp.cfoHz = 35.0;
+  cp.snr3kDb = 4.0;
+  const auto heard = Chansim::run(cp, padded(*cq));
+  for (LinkEngine* e : {&p.a, &p.b}) {
+    const double cfo = e->lastRxCfoHz(), snr = e->lastRxSnrDb();
+    const uint64_t ok = e->framesOk();
+    e->rxBurst(heard, p.now);
+    CHECK(e->framesOk() > ok);  // it was heard
+    CHECK_NEAR(e->lastRxCfoHz(), cfo, 1e-9);
+    CHECK_NEAR(e->lastRxSnrDb(), snr, 1e-9);
+  }
+  // The peer vanishes; only the CQ station is left on the channel.
+  const double t0 = p.now;
+  while (p.now - t0 < 400.0 && p.a.state() == FsmState::Connected) {
+    p.a.tick(p.now);
+    p.a.rxBurst(heard, p.now);
+    p.now += 5.0;
+  }
+  CHECK(p.a.state() != FsmState::Connected);
+}
+
+// An operator's choice made while a mode exchange was in flight was
+// dropped, although the pin was already reported as set.
+TEST_CASE(m2_pin_during_a_mode_exchange_is_not_lost) {
+  Pair p(28.0, 4444);
+  CHECK(p.connect());
+  CHECK(p.a.pinMode(6, p.now));
+  CHECK(p.a.pinMode(5, p.now));               // before the MODE_ACK
+  CHECK(p.a.setCpPolicy("LONG", p.now));
+  for (int i = 0; i < 400; ++i) p.step();
+  CHECK_EQ(p.a.sessionMode(), 5);
+  CHECK_EQ(p.b.sessionMode(), 5);
+  CHECK(p.a.cpMode() == CpMode::Long);
+  CHECK(p.b.cpMode() == CpMode::Long);
+  CHECK(p.a.modePinned());
+}
+
+// The peer masks from the MASK_UPDATE on; if its MASK_ACK never arrives we
+// must still read what it sends.
+TEST_CASE(m2_lost_mask_ack_does_not_deafen_the_receiver) {
+  Pair p(16.0, 88);
+  CHECK(p.connect());
+  CHECK(p.a.pinMode(10, p.now));
+  for (int i = 0; i < 40 && p.b.sessionMode() != 10; ++i) p.step();
+  p.chanAB.toneHz = 300.0;
+  p.chanAB.toneAmp = 0.35;
+  const auto blob = noiseBlob(24 * 1024, 88);
+  p.a.sendData(blob);
+  std::vector<uint8_t> got;
+  int lost = 0;
+  double maskedAt = -1.0;
+  for (int i = 0; i < 6000 && got.size() < blob.size(); ++i) {
+    auto bA = p.a.tick(p.now);
+    auto bB = p.b.tick(p.now);
+    p.now += 0.05 + airSec(bA) + airSec(bB);
+    if (bA) {
+      auto r = receiveFrame(Family::Wide, padded(*bA));
+      if (r && r->header.frameType == uint8_t(LinkType::MaskAck)) {
+        ++lost;
+      } else {
+        ChansimParams cp = p.chanAB;
+        cp.seed += p.seedCtr++ * 7919;
+        p.b.rxBurst(Chansim::run(cp, padded(*bA)), p.now);
+      }
+    }
+    if (bB) p.a.rxBurst(padded(*bB), p.now);
+    if (maskedAt < 0 && p.a.txMaskedCount() > 0) maskedAt = p.now;
+    auto d = p.b.takeReceivedData();
+    got.insert(got.end(), d.begin(), d.end());
+    if (p.a.state() != FsmState::Connected) break;
+  }
+  std::printf("lost mask_ack: %d lost, %zu B, %.0f s after masking\n", lost,
+              got.size(), p.now - maskedAt);
+  CHECK(lost > 0);
+  CHECK(maskedAt > 0);
+  CHECK(got == blob);
+  CHECK_EQ(p.a.sessionMode(), 10);
+}
+
+// A session on an adopted family is torn down on that family: the
+// responder used to go back to its own before its DISC_ACK left.
+TEST_CASE(m2_disc_ack_stays_on_the_session_family) {
+  Pair p(30.0, 91);
+  p.a = LinkEngine(Pair::makeCfg("W1AW", Family::Mid));
+  CHECK(p.connect(400));
+  for (int i = 0; i < 40; ++i) p.step();
+  p.a.disconnect(p.now);
+  int discs = 0;
+  bool acked = false;
+  for (int i = 0; i < 2000 && p.a.state() != FsmState::Idle; ++i) {
+    auto bA = p.a.tick(p.now);
+    auto bB = p.b.tick(p.now);
+    p.now += 0.05 + airSec(bA) + airSec(bB);
+    if (bA) {
+      auto r = receiveFrame(Family::Mid, padded(*bA));
+      if (r && r->header.frameType == uint8_t(LinkType::Disc)) ++discs;
+      p.b.rxBurst(padded(*bA), p.now);
+    }
+    if (bB) {
+      auto r = receiveFrame(Family::Mid, padded(*bB));
+      acked |= r && r->header.frameType == uint8_t(LinkType::DiscAck);
+      p.a.rxBurst(padded(*bB), p.now);
+    }
+  }
+  CHECK(acked);
+  CHECK_EQ(discs, 1);
+}
+
+// M0-M3 without the CSS tier: neither a MODE_CHANGE nor a START_ACK may
+// put a session there, and a START_ACK may only lower the proposal.
+TEST_CASE(m2_peer_cannot_select_a_mode_we_do_not_have) {
+  Pair p(25.0, 4545);
+  CHECK(p.connect());
+  const int mode = p.b.sessionMode();
+  p.b.rxBurst(controlBurst(p.b.sessionId(), LinkType::ModeChange,
+                           ModeChangeBody{2, 1, 77}.pack()), p.now);
+  CHECK_EQ(p.b.sessionMode(), mode);
+
+  for (const int final : {1, 13}) {
+    Pair q(14.0, 4646);
+    q.a.connectTo("K6XYZ", q.now);
+    for (int i = 0; i < 400 && q.a.state() != FsmState::WaitStartAck; ++i) {
+      q.step();
+    }
+    CHECK(q.a.state() == FsmState::WaitStartAck);
+    std::optional<std::vector<cfloat>> start;
+    for (int i = 0; i < 100 && !start; ++i) {
+      start = q.a.tick(q.now);
+      q.now += 0.05;
+    }
+    CHECK(start.has_value());
+    auto r = receiveFrame(Family::Wide, padded(*start));
+    auto f = r ? parseFrame(r->payload) : std::nullopt;
+    auto s = f ? StartBody::parse(f->body) : std::nullopt;
+    CHECK(s.has_value());
+    StartAckBody ack;
+    ack.finalMode = uint8_t(final);
+    ack.maxMode = 13;
+    q.a.rxBurst(controlBurst(q.a.sessionId(), LinkType::StartAck, ack.pack()),
+                q.now);
+    CHECK(q.a.state() == FsmState::Connected);
+    CHECK(q.a.sessionMode() >= kFirstMode);
+    CHECK(q.a.sessionMode() <= int(s->initialMode));
+  }
+}

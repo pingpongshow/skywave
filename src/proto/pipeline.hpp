@@ -58,8 +58,10 @@ int payloadCodewordCount(size_t phyPayloadBytes, int mode);
 // Bytes a DATA frame adds around its payload on the air: the link
 // envelope + CRC (kFrameOverhead, 12), the HARQ rv byte, and - inside a
 // burst container (framesPerBurst > 1) - the u16 entry length prefix.
-inline constexpr size_t dataFrameOverhead(int framesPerBurst) {
-  return 12 + 1 + (framesPerBurst > 1 ? 2 : 0);
+// `sealBytes`: AEAD tag of an encrypted session (0 in cleartext).
+inline constexpr size_t dataFrameOverhead(int framesPerBurst,
+                                          size_t sealBytes = 0) {
+  return 12 + 1 + (framesPerBurst > 1 ? 2 : 0) + sealBytes;
 }
 
 // Largest DATA payload size (bytes handed to DataBody) such that the
@@ -67,7 +69,8 @@ inline constexpr size_t dataFrameOverhead(int framesPerBurst) {
 // F-entry burst container otherwise - fills `codewordsTarget` codewords
 // with no wasted codeword (residual padding < 8 bits, from byte
 // flooring only).
-size_t dataPayloadBudget(int mode, int framesPerBurst, int codewordsTarget);
+size_t dataPayloadBudget(int mode, int framesPerBurst, int codewordsTarget,
+                         size_t sealBytes = 0);
 
 // --- TX side ---------------------------------------------------------------
 struct ProtoSegment {

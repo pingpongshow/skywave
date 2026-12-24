@@ -368,7 +368,8 @@ handshake):
 | `seq_low` | 8 | low 8 bits of link sequence (dedup aid) |
 | `css_hdr1` | 1 | CSS frames only: `1` = a single header copy is on air (connected-session short layout, capability-gated), `0` = two copies (the v1 time-diversity layout). Former pad bit, so v1 frames are byte-identical. The receiver decodes copy 1 before it needs the payload position, so the layout never has to be known in advance |
 | `poll` | 1 | `1` = the sender stops after this burst and listens: under turn-taking the peer answers the burst that polls ([PROTOCOL.md](PROTOCOL.md) "Poll"). In the PHY header so a burst whose payload failed still says whether another burst follows |
-| `pad` | 4 | zero |
+| `retx` | 1 | `1` = this solo `DATA` frame is a repeat. The payload of a repeat is byte-identical (HARQ adds the soft bits of the copies), so only the header can say so |
+| `pad` | 3 | zero |
 | `crc16` | 16 | header CRC |
 
 A header that passes its CRC-16 is still range-checked before use:
@@ -427,7 +428,10 @@ bursts; with it, ~5%. Rules:
 - a container is still one acquisition event: if the header fails, the
   whole burst is lost (acceptable — the fast header decodes ≥ 3 dB below
   any mode that uses aggregation)
-- receivers parse greedily: envelope `length` fields walk the container;
+- each frame is preceded by a u16 (little-endian): its length in the low 12
+  bits, and in bit 15 whether it is a retransmission (the container's own
+  `retx` header bit stays 0)
+- receivers parse greedily: the length prefixes walk the container;
   a CRC failure skips to the next envelope boundary candidate only via the
   known length chain (no resync heuristics mid-container)
 - voice talkspurt streaming ([VOICE.md](VOICE.md)) is the degenerate case:

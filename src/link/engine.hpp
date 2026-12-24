@@ -63,8 +63,10 @@ struct VoicePlan {
 };
 inline constexpr double kVoiceRealTimeFrac = 0.85;
 inline constexpr double kVoiceUnitMaxSec = 3.0;
+// `sealBytes`: AEAD tag each unit carries in an encrypted session.
 std::optional<VoicePlan> planVoiceStream(Family f, int mode, CpMode cp,
-                                         std::optional<VoiceCodec> want);
+                                         std::optional<VoiceCodec> want,
+                                         size_t sealBytes = 0);
 #endif
 
 struct EngineConfig {
@@ -102,6 +104,8 @@ class LinkEngine {
   bool hasResumeContext() const { return resumeCtx_.valid; }
   // Why the peer refused our last START (nullopt: it did not).
   std::optional<StartNakReason> lastRefusal() const { return lastRefusal_; }
+  // Soft-combining entries held (tests and diagnostics).
+  size_t harqEntries() const { return harq_.entries(); }
 
   // --- crypto (5.3) ------------------------------------------------------
   // SECURITY reporting: AUTH is identity assurance (HMAC verified),
@@ -165,7 +169,9 @@ class LinkEngine {
   // Session mode cap: the lower of the two stations' max_mode (START /
   // START_ACK). Neither the AMC nor a pin goes above it.
   int sessionMaxMode() const { return sessionMaxMode_; }
-  size_t txBacklog() const { return protoTx_.backlogBytes(); }
+  size_t txBacklog() const {
+    return protoTx_.backlogBytes() + heldForPeer_.size();
+  }
   bool idleClean() const;  // nothing pending anywhere
   // Nothing owed to the air (queued frames, CW ID) and the end of the
   // last session fully processed. Undelivered application data is not
@@ -304,8 +310,17 @@ class LinkEngine {
     std::vector<uint8_t> body;
     ChirpSig sig;
     int mode;
-    bool retx = false;  // ARQ retransmission (diagnostics)
+    bool retx = false;  // ARQ retransmission (PhyHeader::retx)
+    int phySeqLow = -1;  // PHY header seqLow when not the envelope's (PROBE)
+    // A frame that outlives its session (DISC, DISC_ACK, START_NAK): the
+    // family it must still go out on, and that its MAC is already on.
+    std::optional<Family> family;
+    bool sealed = false;
   };
+  // AEAD tag bytes per DATA / VOICE_DATA frame of this session.
+  size_t sealBytes() const;
+  // MAC bytes per in-session control frame.
+  size_t controlTagBytes() const;
   // sessionIdOverride: connectionless BCAST_DATA carries the SENDER's
   // callsign hash here instead of a session id (which is meaningless
   // outside a session), so a monitor can demultiplex overlapping
@@ -321,10 +336,13 @@ class LinkEngine {
   // kBurstContainerFrameType). Mask, CP and TX shift applied.
   std::vector<cfloat> buildPhyBurst(std::span<const uint8_t> payload,
                                     ChirpSig sig, int mode, uint8_t frameType,
-                                    uint8_t seqLow, bool poll);
+                                    uint8_t seqLow, bool poll,
+                                    bool retx = false,
+                                    std::optional<Family> family = {});
   // Queue the clean START (with the KEX blob when encryption was
   // negotiated): the FSM's SendStart and the ResumeInvalid fallback.
   void queueStart(double now);
+  void refuseUnencrypted(double now);
   // The committed capability set and everything that follows from it.
   void commitSessionCaps(uint16_t caps);
   // RESUME_REQ / RESUME_ACK accepted: continue the sequence spaces at the
@@ -349,12 +367,24 @@ class LinkEngine {
   // stops and listens (PhyHeader::poll).
   bool burstEndsWindow() const;
   void applyTxShift(std::vector<cfloat>& burst) const;
-  void onFrame(const ParsedFrame& f, const QualityMeasurement& q,
-               double now);
+  void onFrame(const ParsedFrame& in, const QualityMeasurement& q,
+               double now, bool retx = false);
+  // Does this frame come from the station we are in (or setting up) a
+  // session with? Outside any session every frame counts.
+  bool fromSessionPeer(const ParsedFrame& f) const;
+  // As above for a decoded burst; a failed payload is judged by the type
+  // in its PHY header.
+  bool burstFromSessionPeer(const RxFrameResult& res) const;
 
   void applyMode(int mode, CpMode cp, double now);
   void updateArqTimeout();
   void requestModeChange(int target, CpMode cp, double now);
+  // An operator's mode or CP choice (either end's): unlike an AMC move it
+  // must not be lost to an exchange already in flight, so it waits.
+  void operatorModeChange(std::optional<int> mode, std::optional<CpMode> cp,
+                          double now);
+  std::optional<int> queuedMode_;
+  std::optional<CpMode> queuedCp_;
 
   EngineConfig cfg_;
   SessionFsm fsm_;
@@ -373,6 +403,13 @@ class LinkEngine {
   CarrierMask txMask_;
   CarrierMask rxMask_;
   CarrierMask pendingRxMask_;
+  // Masks we announced and never saw acknowledged, oldest first. The peer
+  // applies a MASK_UPDATE on receipt, so when only its MASK_ACK was lost
+  // it already transmits with one of these: a payload that fails under
+  // rxMask_ is tried under them, and one that decodes settles it.
+  std::vector<CarrierMask> unconfirmedMasks_;
+  static constexpr size_t kMaxUnconfirmedMasks = 3;
+  void confirmRxMask(const CarrierMask& m);
   int maskEpoch_ = 0;
   int pendingMaskEpoch_ = -1;
   double maskRetryAt_ = 0.0;
@@ -437,6 +474,8 @@ class LinkEngine {
   std::optional<StartNakReason> lastRefusal_;
   bool lastRxWasCss_ = false;
   std::vector<uint8_t> lastStartAckBody_;  // duplicate-START re-ack
+  std::vector<uint8_t> lastResumeAckBody_;  // duplicate-RESUME_REQ re-ack
+  int startProposal_ = 4;  // initial mode our last START proposed
   // Reason computed for the pending refusal (evaluateStart, or the KEX
   // failing), sent by SendStartNak: a refused connect must be
   // diagnosable from the calling end.
@@ -571,6 +610,7 @@ class LinkEngine {
   // let the in-flight window empty, so the turn changes hands with
   // nothing outstanding (PACTOR's changeover rule). -1 = not draining.
   double turnDrainSince_ = -1.0;
+  double turnWorkSince_ = -1.0;  // data for the data role waiting since
   bool turnDrainRetx_ = false;  // head-of-line fast-retransmit done this drain
   // Per-ISS-turn utilisation (SKW_TURN_DEBUG "TURNSTAT" at handover):
   // DATA frames, payload bytes and bursts sent while holding the turn.
@@ -702,6 +742,14 @@ class LinkEngine {
   void discardPausedPipeline();  // clean start: paused state is dead
   ResumeCtx resumeCtx_;
   bool pausedForResume_ = false;  // pipeline held across a broken link
+  // Whose data the pipeline holds: the peer of the last session that came
+  // up. NOT resumeCtx_.remoteCall, which the next session's START_ACK
+  // overwrites before the pipeline's fate is decided.
+  std::string pipelinePeer_;
+  bool sessionUp_ = false;  // between IndicateConnected / Disconnected
+  // Bytes submitted while connecting to a station other than
+  // pipelinePeer_: kept apart from the paused pipeline.
+  std::vector<uint8_t> heldForPeer_;
   bool sentResumeReq_ = false;    // the last START slot carried RESUME_REQ
   // Any RESUME_REQ went out during this connect attempt: only then is a
   // START_NAK(ResumeInvalid) an answer to us (sentResumeReq_ alone is
@@ -729,6 +777,9 @@ class LinkEngine {
   JitterBuffer jitter_;
   bool voiceCodecAuto_ = true;
   uint16_t voiceTxSeq_ = 0;
+  // The session is over (or ending): voice goes with it, silently - there
+  // is no peer left to send VOICE_CLOSE to.
+  void dropSessionVoice(double now);
   // Broadcast voice: TX side (open/talking, mode, own sequence) and RX
   // side (the sender tag locked onto and when it was last heard).
   VoicePlan voicePlan_;      // session voice
@@ -745,6 +796,22 @@ class LinkEngine {
   void rxBroadcastVoice(const ParsedFrame& f, double now);
 #endif
   void applySessionTimers();
+  // The link bytes each unacknowledged DATA frame first went out with. A
+  // resend must be byte-identical: HARQ adds the LLRs of the copies, which
+  // means nothing if the codewords differ, and in an encrypted session
+  // re-sealing one seq48 (one nonce) over a changed plaintext or AAD would
+  // be a GCM nonce reuse. Keyed by ARQ seq; pruned as the window moves.
+  struct SentData {
+    uint16_t epoch = 0;  // key epoch it was sealed under (0 = cleartext)
+    uint16_t ackBase = 0;
+    uint8_t flags = 0;
+    std::vector<uint8_t> body;
+  };
+  std::map<uint16_t, SentData> sentData_;
+  // Fills `f`'s flags, ack_base and body for ARQ sequence f.env.sequence:
+  // from sentData_, or built (and remembered) when this is the first copy
+  // or the key has rotated since. False = no key: never send.
+  bool stampData(OutFrame& f, std::span<const uint8_t> stored);
 #ifdef SKW_HAVE_VOICE
   uint16_t voiceRxSeq_ = 0;
   bool haveVoiceRxSeq_ = false;
@@ -755,26 +822,18 @@ class LinkEngine {
   // frames are never encrypted - SECURITY.md).
   CryptoSession crypto_;
   bool cryptoOn_ = false;
-  // 48-bit extension high-water PER STREAM (0 = ARQ data, 1 = voice): the
-  // two counters are independent, and one shared mark made the receiver
+  // 48-bit extension high-water PER STREAM (0 = ARQ data, 1 = voice,
+  // 2 = control): the counters are independent, and one shared mark made the receiver
   // extend to a different seq48 than the sender once they drifted apart.
-  std::array<uint64_t, 2> txSeqHi_{}, rxSeqHi_{};
+  std::array<uint64_t, 3> txSeqHi_{}, rxSeqHi_{};
   // Key rotation is a handshake: KEY_UPDATE is echoed by the responder
   // and the initiator switches only on the echo (retried until then).
   uint16_t pendingEpoch_ = 0;
   double keyUpdateSentAt_ = -1.0;
   double epochRotateAt_ = 0.0;
   uint64_t sealedAtRotate_ = 0;  // framesSealed() at the last rotation
-  // A retransmission must reuse the ORIGINAL ciphertext: re-sealing the
-  // same seq48 (same nonce) over a changed plaintext/AAD (rv, ackBase)
-  // reuses the GCM nonce. Keyed by ARQ seq; pruned as the window moves.
-  struct SealedData {
-    uint16_t epoch = 0;
-    uint16_t ackBase = 0;
-    uint8_t flags = 0;
-    std::vector<uint8_t> body;
-  };
-  std::map<uint16_t, SealedData> sealedData_;
+  uint16_t ctrlTxSeq_ = 0;  // control-frame counter (stream 2)
+  void completeRotation(double now);
   KexContext kexCtx() const;
   std::vector<uint8_t> pendingKexResponse_;  // responder: for START_ACK
   // Initiator: the KEX blob of this connect attempt's START. Every START
@@ -783,10 +842,19 @@ class LinkEngine {
   // a fresh key per retry made any retried encrypted START fatal.
   std::vector<uint8_t> startKexBlob_;
   void sendKeyUpdate(double now);
+  void resetCryptoSequences();
+  // Control-frame MAC (SECURITY.md): stamps the control counter into the
+  // envelope and appends the tag. False = no key: never send.
+  bool sealControl(OutFrame& f);
+  // Authenticates any in-session frame before anything acts on it and
+  // strips its protection. nullopt = drop it.
+  struct Opened {
+    bool replay = false;  // authentic DATA already seen: only ACK it
+  };
+  std::optional<Opened> openSessionFrame(ParsedFrame& f);
   // DATA payload AEAD. AAD = the envelope's first 8 bytes.
   static std::vector<uint8_t> envelopeAad(const LinkEnvelope& env);
   bool sealPayload(const LinkEnvelope& env, std::vector<uint8_t>& body);
-  bool openPayload(const LinkEnvelope& env, std::vector<uint8_t>& body);
 #endif
   // CW ID (4.5): queued after teardown and every 10 min in-session;
   // emitted only when nothing else wants the transmitter.

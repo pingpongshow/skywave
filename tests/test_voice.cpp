@@ -859,4 +859,154 @@ TEST_CASE(voice_auto_plans_keep_up_with_real_time) {
   CHECK(!planVoiceStream(Family::Wide, 7, CpMode::Medium, VoiceCodec::C700));
 }
 
+TEST_CASE(voice_withdrawn_request_releases_the_peer) {
+  auto drain = [](VoiceFsm& f) {
+    std::vector<VoiceAction> acts;
+    while (auto x = f.nextAction()) acts.push_back(*x);
+    return acts;
+  };
+  auto count = [](const std::vector<VoiceAction>& v, VoiceAction a) {
+    return std::count(v.begin(), v.end(), a);
+  };
+  VoiceFsm a, b;
+  a.rxOpen(VoiceCodec::C1300, 0.0);
+  b.rxOpen(VoiceCodec::C1300, 0.0);
+  (void)drain(a);
+  (void)drain(b);
+  // Key released before the grant arrives: B has granted and listens.
+  a.cmdPttOn(1.0);
+  (void)drain(a);
+  b.rxPttReq(1.5, false);
+  CHECK(b.state() == VoiceState::Receiving);
+  a.cmdPttOff(2.0);
+  CHECK_EQ(int(count(drain(a), VoiceAction::SendPttEnd)), 1);
+  // If that END was lost, the late grant is handed back as well.
+  a.rxPttGrant(3.0);
+  CHECK_EQ(int(count(drain(a), VoiceAction::SendPttEnd)), 1);
+  CHECK(a.state() == VoiceState::Open);
+  b.rxPttEnd(4.0);
+  CHECK(b.state() == VoiceState::Open);
+}
+
+// Less than the 240 ms priming depth - a short word, or the last piece of
+// any spurt after an underrun - was never played.
+TEST_CASE(voice_short_spurt_plays_out_at_its_end) {
+  JitterBuffer jb;
+  jb.push(std::vector<int16_t>(800, 100));  // 100 ms
+  CHECK(jb.take(160).empty());
+  jb.endOfSpurt();
+  CHECK_EQ(int(jb.take(800).size()), 800);
+  JitterBuffer none;
+  none.endOfSpurt();
+  CHECK(!none.primed());  // nothing held: still waits for the next spurt
+
+  VoicePair p;
+  CHECK(p.connect());
+  CHECK(p.pinMode(10));
+  CHECK(p.a.openVoice(std::nullopt, p.now));
+  for (int i = 0; i < 200 && p.b.voiceState() != VoiceState::Open; ++i) p.step();
+  CHECK(p.a.setVoicePtt(true, p.now));
+  for (int i = 0; i < 200 && p.a.voiceState() != VoiceState::Talking; ++i) p.step();
+  p.a.pushVoicePcm(testSpeech(0.16));
+  CHECK(p.a.setVoicePtt(false, p.now));
+  size_t heard = 0;
+  for (int i = 0; i < 300; ++i) {
+    p.step();
+    heard += p.b.takeVoicePcm(8000).size();
+  }
+  CHECK(p.b.voiceState() == VoiceState::Open);
+  CHECK(heard > 0);
+}
+
+// Voice outlived its session: the talker stayed TALKING after the link was
+// gone and kept transmitting units with no session (id 0) - and, had the
+// session been encrypted, no key.
+TEST_CASE(voice_ends_with_the_session) {
+  for (const bool encrypted : {false, true}) {
+    VoicePair p;
+#ifdef SKW_HAVE_CRYPTO
+    if (encrypted) {
+      auto ca = VoicePair::mk("W1AW", kCapZstd | kCapVoice | kCapEncryption);
+      auto cb = VoicePair::mk("K6XYZ", kCapZstd | kCapVoice | kCapEncryption);
+      ca.psk.assign(32, 0x21);
+      cb.psk.assign(32, 0x21);
+      p.a = LinkEngine(std::move(ca));
+      p.b = LinkEngine(std::move(cb));
+    }
+#else
+    if (encrypted) continue;
+#endif
+    CHECK(p.connect());
+    CHECK(p.pinMode(10));
+    CHECK(p.a.openVoice(std::nullopt, p.now));
+    for (int i = 0; i < 200 && p.b.voiceState() != VoiceState::Open; ++i) {
+      p.step();
+    }
+    // The engine plans for what its units really carry.
+    const auto plan =
+        planVoiceStream(Family::Wide, 10, p.a.cpMode(), std::nullopt,
+                        encrypted ? 16 : 0);
+    CHECK(plan.has_value());
+    CHECK_EQ(int(p.a.voicePlanActive().unitBytes), int(plan->unitBytes));
+    CHECK(p.a.setVoicePtt(true, p.now));
+    for (int i = 0; i < 200 && p.a.voiceState() != VoiceState::Talking; ++i) {
+      p.step();
+    }
+    CHECK(p.a.voiceState() == VoiceState::Talking);
+    p.a.pushVoicePcm(testSpeech(4.0));
+    size_t heard = 0;
+    for (int i = 0; i < 200 && heard == 0; ++i) {
+      p.step();
+      heard += p.b.takeVoicePcm(8000).size();
+    }
+    CHECK(heard > 0);  // it was really running
+    p.a.pushVoicePcm(testSpeech(4.0));
+    p.a.disconnect(p.now);
+    for (int i = 0; i < 400 && (p.a.state() != FsmState::Idle ||
+                                p.b.state() != FsmState::Idle);
+         ++i) {
+      p.step();
+    }
+    CHECK(p.a.state() == FsmState::Idle);
+    CHECK(p.b.state() == FsmState::Idle);
+    CHECK(p.a.voiceState() == VoiceState::Closed);
+    CHECK(p.b.voiceState() == VoiceState::Closed);
+    bool closed = false;
+    for (const auto& e : p.a.takeEvents()) closed |= e == "EVT:VOICE CLOSED";
+    CHECK(closed);
+    p.a.pushVoicePcm(testSpeech(4.0));
+    int bursts = 0;
+    for (int i = 0; i < 100; ++i) {
+      if (p.a.tick(p.now)) ++bursts;
+      p.now += 0.5;
+    }
+    CHECK_EQ(bursts, 0);
+  }
+}
+
+// The plan ignored the 16-byte AEAD tag of an encrypted session, so a unit
+// spilled into one more codeword and fell behind real time.
+TEST_CASE(voice_plan_counts_the_encryption_tag) {
+  int differ = 0;
+  for (Family f : {Family::Wide, Family::Mid}) {
+    for (int m = 8; m <= 13; ++m) {
+      auto clear = planVoiceStream(f, m, CpMode::Medium, std::nullopt);
+      auto sealed = planVoiceStream(f, m, CpMode::Medium, std::nullopt, 16);
+      if (!sealed) continue;
+      CHECK(clear.has_value());
+      if (sealed->unitBytes != clear->unitBytes) ++differ;
+      TxFrameParams tp;
+      tp.family = f;
+      tp.sig = ChirpSig::Fast;
+      tp.mode = m;
+      tp.cpMode = CpMode::Medium;
+      const std::vector<uint8_t> shape(sealed->unitBytes + kFrameOverhead + 16);
+      tp.payload = shape;
+      CHECK_NEAR(sealed->airFrac,
+                 frameAirtimeSec(tp) / sealed->unitSpeechSec, 0.02);
+    }
+  }
+  CHECK(differ > 0);
+}
+
 SKYTEST_MAIN

@@ -461,4 +461,35 @@ TEST_CASE(ack_beyond_next_seq_is_ignored) {
   CHECK_EQ(int(tx.inFlight()), 0);
 }
 
+// The window counted UNACKNOWLEDGED frames only: with the oldest frame lost
+// and everything behind it acknowledged, the sender ran on past the 16
+// sequences the receiver keeps, and every further frame was discarded.
+TEST_CASE(send_span_stays_inside_the_receive_window) {
+  ArqTx tx(16, 10);
+  ArqRx rx(16);
+  double t = 0;
+  int sent = 0;
+  for (int round = 0; round < 6; ++round) {
+    while (tx.canSend()) {
+      auto seq = tx.send(pay(uint8_t(sent)), t);
+      CHECK(seq.has_value());
+      ++sent;
+      if (*seq == 0) continue;  // the head of line never arrives
+      CHECK(rx.inWindow(*seq));
+      CHECK(rx.onData(*seq, pay(uint8_t(*seq))) !=
+            ArqRx::Accept::OutsideWindow);
+    }
+    tx.onAck(rx.makeAck(20, 0, 0), t);
+    t += 0.1;
+  }
+  CHECK_EQ(sent, 17);  // 0..16: base + the ACK bitmap's reach
+  CHECK_EQ(int(tx.inFlight()), 1);
+  // The hole filled, everything is released at once.
+  rx.onData(0, pay(0));
+  CHECK_EQ(int(rx.ackBase()), 17);
+  tx.onAck(rx.makeAck(20, 0, 0), t);
+  CHECK_EQ(int(tx.inFlight()), 0);
+  CHECK(tx.canSend());
+}
+
 SKYTEST_MAIN

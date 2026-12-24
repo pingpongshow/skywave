@@ -55,6 +55,9 @@ void VoiceFsm::cmdPttOff(double now) {
   } else if (state_ == VoiceState::Requesting) {
     state_ = VoiceState::Open;  // withdrawn before the grant arrived
     deadline_ = 0.0;
+    // The request may have been heard: without this the peer grants it
+    // and then listens to nobody for the whole hold cap.
+    emit(VoiceAction::SendPttEnd);
   }
   (void)now;
 }
@@ -130,6 +133,12 @@ void VoiceFsm::rxPttReq(double now, bool weWinTie) {
 }
 
 void VoiceFsm::rxPttGrant(double now) {
+  if (state_ == VoiceState::Open) {
+    // A grant for a request we no longer have (withdrawn, or given up):
+    // hand it straight back, or the peer stays in Receiving.
+    emit(VoiceAction::SendPttEnd);
+    return;
+  }
   if (state_ != VoiceState::Requesting) return;
   state_ = VoiceState::Talking;
   deadline_ = now + cfg_.grantHoldSec;
@@ -217,6 +226,10 @@ std::vector<int16_t> JitterBuffer::take(size_t samples) {
     if (buf_.empty()) primed_ = false;
   }
   return out;
+}
+
+void JitterBuffer::endOfSpurt() {
+  if (!buf_.empty()) primed_ = true;
 }
 
 void JitterBuffer::reset() {

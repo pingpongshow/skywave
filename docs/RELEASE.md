@@ -5,7 +5,8 @@ Versioning: semantic, single source of truth in the top-level
 reports it (`SKW_VERSION`). Wire compatibility is governed separately by
 `kWireVersion` (`core/constants.hpp`, PHY header) and
 `kProtocolVersion` (`link/handshake.hpp`, handshake) — bump those ONLY
-on breaking wire changes, never for releases. Both are 1.
+on breaking wire changes, never for releases. `kWireVersion` is 1,
+`kProtocolVersion` is 2.
 
 ## Gate sequence (all must pass, in order)
 
