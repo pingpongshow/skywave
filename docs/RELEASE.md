@@ -147,7 +147,9 @@ on breaking wire changes, never for releases. `kWireVersion` is 1,
 
 1. Bump `project(skywave VERSION …)`; commit `release: vX.Y.Z`.
 2. `git tag -a vX.Y.Z -m "Skywave vX.Y.Z"`.
-3. Build a source archive: `git archive --format=tar.gz -o skywave-X.Y.Z.tar.gz vX.Y.Z`.
+3. The source archive is the one GitHub makes from the public tag. Do not
+   attach one made with `git archive` from a private working copy: it would
+   contain the files that are kept out of the public repository.
 4. Record the conformance CSVs and the suite/gate outputs alongside the
    tag (release notes).
 

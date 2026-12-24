@@ -6,10 +6,12 @@ interface to a transceiver: HF SSB rigs (300-3000 Hz audio) and, with the
 VHF-FM profile, FM rigs with a 9600-capable data port. Applications talk
 to it over three localhost TCP ports.
 
-**Status:** v1.2.7 (2026-10-18). Not publicly released: every result below
-comes from simulation (Watterson HF channels, an FM radio emulator, and a
+**Status:** v1.3.0 (2026-12-24), the first public release
+([notes](docs/releases/v1.3.0.md), [downloads](https://github.com/pingpongshow/skywave/releases)).
+Every result below comes from simulation (Watterson HF channels, an FM radio emulator, and a
 two-modem world running the real modem process), plus real-audio-device
-tests. On-air confirmation is pending. Licensed under the GNU GPL v3 or
+tests of earlier versions. It has **not been confirmed on the air**: try it
+into a dummy load first. Licensed under the GNU GPL v3 or
 later ([License](#license)).
 
 ## What it does
@@ -71,6 +73,10 @@ cmake --build build -j8
 ```bash
 cmake -S . -B build-crypto -DENABLE_CRYPTO=ON
 ```
+
+A ready-built Mac version (Apple silicon) is on the
+[releases page](https://github.com/pingpongshow/skywave/releases); it has the
+GUI and voice, not encryption.
 
 Codec2 is LGPL-2.1: the default build links it dynamically. For a static
 or single-file distribution, configure `-DENABLE_VOICE=OFF` or take on the
@@ -144,8 +150,9 @@ per-release notes in [docs/releases/](docs/releases/).
   voice, MID only from M12 ([VOICE.md](docs/VOICE.md)).
 - **NARROW on a Moderate floor at 6 dB** connects on 4 of 6 seeds: its
   robust frames are ~20 s long.
-- Both ends of a link must run the same release: there is no backward
-  compatibility before the first public release.
+- **Both ends of a link must run v1.3.0 or later.** It uses link protocol
+  version 2 and does not connect to v1.2.7 or earlier.
+- Echoes longer than 6 ms lose the payload, whatever the guard interval.
 
 ## License
 

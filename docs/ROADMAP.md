@@ -1513,6 +1513,14 @@ verified, then fixed in severity order (details:
 
 Verification: default suite 46/46, crypto 45/45 (each fix has a test).
 
+### v1.3.0 (2026-12-24)
+
+First public release: two full code reviews and their fixes (keying and
+sound-device safety, ARQ/HARQ and resume, encryption and voice teardown),
+the receiver re-measured behind the real 48 kHz converters, deep-tier frames
+that survive mistuning on MID and NARROW, and link protocol version 2.
+Release notes: docs/releases/v1.3.0.md.
+
 ### v1.2.7 (2026-10-18)
 
 Broadcast voice, real-time voice plans, CAP_VOICE enforcement, session
