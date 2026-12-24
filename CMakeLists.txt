@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(skywave VERSION 1.3.0 LANGUAGES C CXX)
+project(skywave VERSION 1.3.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,6 +18,15 @@ option(ENABLE_UBSAN  "UndefinedBehaviorSanitizer build"       OFF)
 option(ENABLE_TSAN   "ThreadSanitizer build"                  OFF)
 
 add_compile_options(-Wall -Wextra -Wpedantic)
+if(WIN32)
+  if(NOT MINGW)
+    message(FATAL_ERROR "On Windows, build with MinGW-w64 (MSYS2 UCRT64)")
+  endif()
+  # M_PI, C99 printf formats, and a <windows.h> without min/max macros.
+  # SDL_MAIN_HANDLED: SDL must not rename our main().
+  add_compile_definitions(_USE_MATH_DEFINES __USE_MINGW_ANSI_STDIO=1 NOMINMAX
+    WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 SDL_MAIN_HANDLED)
+endif()
 if(ENABLE_ASAN)
   add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
   add_link_options(-fsanitize=address)
@@ -137,11 +146,22 @@ add_library(skywave_core STATIC
 )
 target_include_directories(skywave_core PUBLIC src)
 target_link_libraries(skywave_core PUBLIC PkgConfig::PORTAUDIO PkgConfig::ZSTD)
+if(WIN32)
+  target_link_libraries(skywave_core PUBLIC ws2_32 winmm advapi32)
+endif()
 if(ENABLE_CRYPTO)
   target_link_libraries(skywave_core PUBLIC PkgConfig::SODIUM)
 endif()
 if(ENABLE_GUI)
-  target_link_libraries(skywave_core PUBLIC PkgConfig::SDL2)
+  if(WIN32)
+    # Not the imported target: its flags replace main() and detach the
+    # program from the console it logs to.
+    target_include_directories(skywave_core PUBLIC ${SDL2_INCLUDE_DIRS})
+    target_link_directories(skywave_core PUBLIC ${SDL2_LIBRARY_DIRS})
+    target_link_libraries(skywave_core PUBLIC SDL2)
+  else()
+    target_link_libraries(skywave_core PUBLIC PkgConfig::SDL2)
+  endif()
   target_include_directories(skywave_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
   # Vendored third-party code is not ours to lint.
@@ -176,6 +196,10 @@ target_compile_definitions(skywave_core PUBLIC
 
 # --- main executable ----------------------------------------------------------
 add_executable(skywave src/main.cpp)
+if(WIN32)
+  enable_language(RC)
+  target_sources(skywave PRIVATE packaging/windows/skywave.rc)
+endif()
 target_link_libraries(skywave PRIVATE skywave_core)
 
 install(TARGETS skywave RUNTIME DESTINATION bin)

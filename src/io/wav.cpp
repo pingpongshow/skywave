@@ -1,5 +1,6 @@
 #include "io/wav.hpp"
 
+#include <cmath>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>

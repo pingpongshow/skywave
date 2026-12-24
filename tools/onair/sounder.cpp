@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -31,14 +32,12 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
-
-#include <netdb.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include "core/config.hpp"
 #include "core/constants.hpp"
+#include "core/net.hpp"
 #include "dsp/chirp.hpp"
 #include "dsp/css.hpp"
 #include "dsp/morse.hpp"
@@ -403,10 +402,10 @@ class PttClient {
       die("PTT: cannot resolve %s", target.c_str());
     }
     for (addrinfo* p = res; p; p = p->ai_next) {
-      fd_ = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+      fd_ = net::socket(p->ai_family);
       if (fd_ < 0) continue;
-      if (::connect(fd_, p->ai_addr, p->ai_addrlen) == 0) break;
-      ::close(fd_);
+      if (::connect(fd_, p->ai_addr, socklen_t(p->ai_addrlen)) == 0) break;
+      net::close(fd_);
       fd_ = -1;
     }
     freeaddrinfo(res);
@@ -415,7 +414,7 @@ class PttClient {
   ~PttClient() {
     if (fd_ >= 0) {
       send("UNKEY\n");
-      ::close(fd_);
+      net::close(fd_);
     }
   }
   bool active() const { return fd_ >= 0; }
@@ -426,7 +425,7 @@ class PttClient {
   bool send(const char* s) {
     if (fd_ < 0) return true;
     const size_t n = std::strlen(s);
-    return ::send(fd_, s, n, 0) == ssize_t(n);
+    return net::send(fd_, s, n) == long(n);
   }
   int fd_ = -1;
 };
@@ -544,13 +543,14 @@ int cmdPlay(const PlayArgs& a) {
     std::fflush(stdout);
     if (ptt.active()) {
       ptt.key();
-      usleep(useconds_t(a.leadMs * 1e3));
+      std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(a.leadMs));
     }
     writeSamples(w.samples.data() + i0, i1 - i0);
     // Blocking writes return once the samples are QUEUED: hold the key
     // until the device has played them (the same rule as the modem's
     // own PTT release).
-    usleep(useconds_t((outLat + a.tailMs * 1e-3) * 1e6));
+    std::this_thread::sleep_for(
+        std::chrono::duration<double>(outLat + a.tailMs * 1e-3));
     if (ptt.active()) ptt.unkey();
     if (s + 1 < m.segments.size()) {
       // The key-lead and playout waits already used part of the pause.

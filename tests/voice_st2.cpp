@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "core/platform.hpp"
 #include "skytest.hpp"
 #include "st2_world.hpp"
 #include "voice/codec.hpp"
@@ -224,8 +225,8 @@ void setHfChannel(World& w, ChansimParams base, double snrDb) {
 
 struct EnvGuard {
   const char* name;
-  EnvGuard(const char* n, const char* v) : name(n) { ::setenv(n, v, 1); }
-  ~EnvGuard() { ::unsetenv(name); }
+  EnvGuard(const char* n, const char* v) : name(n) { setEnv(n, v); }
+  ~EnvGuard() { unsetEnv(name); }
 };
 
 }  // namespace

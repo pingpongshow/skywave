@@ -1,7 +1,12 @@
 // Skywave process entry: CLI, wiring, headless loop (ARCHITECTURE.md).
 #include <algorithm>
 #include <chrono>
+#ifdef _WIN32
+#include <windows.h>
+#include <mmsystem.h>
+#else
 #include <unistd.h>
+#endif
 
 #include <csignal>
 #include <cstdio>
@@ -36,6 +41,20 @@ void onSignal(int) {
   if (g_stop && (g_unkeyed || g_stop > 1)) _exit(1);
   g_stop = g_stop + 1;
 }
+
+#ifdef _WIN32
+volatile std::sig_atomic_t g_done = 0;  // main() is returning
+// Ctrl-C and Ctrl-Break act like the signals above. Windows ends the
+// process when this returns from a closed console, a logoff or a shutdown
+// (or after five seconds): hold it until the rig is released and the
+// settings are saved.
+BOOL WINAPI onConsole(DWORD event) {
+  onSignal(0);
+  if (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) return TRUE;
+  for (int i = 0; i < 480 && !g_done; ++i) Sleep(10);
+  return TRUE;
+}
+#endif
 
 void printHelp() {
   std::printf(
@@ -141,8 +160,14 @@ int selectedDevice(const std::string& name, int index,
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+  SetConsoleOutputCP(CP_UTF8);
+  // Sleeps are otherwise rounded up to 16 ms, keying and audio with them.
+  timeBeginPeriod(1);
+#else
   // A dead `| tee log` must not end the modem at its next log line, keyed.
   std::signal(SIGPIPE, SIG_IGN);
+#endif
   skw::Config cfg;
   // The configuration exactly as LOADED from the INI (before CLI
   // overrides): the base of the exit-time three-way merge.
@@ -227,6 +252,9 @@ int main(int argc, char** argv) {
   skw::ModemWorker worker(workerCfg, clock, rxRing, txRing);
   worker.setOutputLatencySec(audio->outputLatencySec());
 
+#ifdef _WIN32
+  SetConsoleCtrlHandler(onConsole, TRUE);
+#else
   std::signal(SIGINT, onSignal);
   std::signal(SIGTERM, onSignal);
   // Terminal closed / SSH session gone: a clean exit like the others, or
@@ -234,6 +262,7 @@ int main(int argc, char** argv) {
   // (Under nohup it is ignored, and stays so.)
   if (std::signal(SIGHUP, onSignal) == SIG_IGN) std::signal(SIGHUP, SIG_IGN);
   std::signal(SIGQUIT, onSignal);
+#endif
 
   if (fileMode) {
     // File mode runs the worker inline, faster than real time, until the
@@ -538,6 +567,9 @@ int main(int argc, char** argv) {
     }
   }
   // Last: closing a sound device that is gone can hang.
+#ifdef _WIN32
+  g_done = 1;
+#endif
   audio->stop();
   return 0;
 }

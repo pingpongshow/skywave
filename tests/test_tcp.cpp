@@ -2,18 +2,16 @@
 // response/notification session against a stub backend, plus real-socket
 // loopback for the server plumbing (single-client policy, line framing,
 // data-port byte stream).
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "core/net.hpp"
+#include "core/platform.hpp"
 #include "skytest.hpp"
 #include "st2_world.hpp"
 #include "tcp/control.hpp"
@@ -150,13 +148,13 @@ struct StubBackend : ControlBackend {
 };
 
 int connectLoopback(uint16_t port) {
-  int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  int fd = net::socket(AF_INET);
   sockaddr_in a{};
   a.sin_family = AF_INET;
   a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   a.sin_port = htons(port);
   if (::connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
-    ::close(fd);
+    net::close(fd);
     return -1;
   }
   return fd;
@@ -166,7 +164,7 @@ std::string recvSome(int fd, int maxMs = 500) {
   std::string out;
   for (int i = 0; i < maxMs / 10; ++i) {
     char buf[512];
-    ssize_t n = ::recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
+    long n = net::recvNow(fd, buf, sizeof(buf));
     if (n > 0) {
       out.append(buf, size_t(n));
       return out;
@@ -363,7 +361,7 @@ TEST_CASE(socket_loopback_control_session) {
   StubBackend be;
   LineBuffer lb;
   const char* cmd = "MYCALL W1AW\nSTATE\n";
-  ::send(fd, cmd, strlen(cmd), 0);
+  net::send(fd, cmd, strlen(cmd));
   std::string replies;
   for (int i = 0; i < 100 && replies.find("STATE") == std::string::npos;
        ++i) {
@@ -381,18 +379,18 @@ TEST_CASE(socket_loopback_control_session) {
   CHECK(fd2 >= 0);
   srv.poll();
   char b;
-  ssize_t n = -1;
+  long n = -1;
   for (int i = 0; i < 100; ++i) {
-    n = ::recv(fd2, &b, 1, MSG_DONTWAIT);
+    n = net::recvNow(fd2, &b, 1);
     if (n == 0) break;  // peer closed us
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
     srv.poll();
   }
   CHECK_EQ(int(n), 0);
-  ::close(fd2);
+  net::close(fd2);
 
   // Client drop is detected; a new client can then attach.
-  ::close(fd);
+  net::close(fd);
   for (int i = 0; i < 100 && srv.clientConnected(); ++i) {
     srv.poll();
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -404,7 +402,7 @@ TEST_CASE(socket_loopback_control_session) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   CHECK(srv.clientConnected());
-  ::close(fd3);
+  net::close(fd3);
 }
 
 TEST_CASE(socket_data_port_byte_stream) {
@@ -417,7 +415,7 @@ TEST_CASE(socket_data_port_byte_stream) {
   }
   // Client -> server bytes arrive intact (incl. 0xFB and zeros).
   std::vector<uint8_t> payload = {0x00, 0xFB, 0x41, 0xFF, 0x00, 0x7E};
-  ::send(fd, payload.data(), payload.size(), 0);
+  net::send(fd, payload.data(), payload.size());
   std::vector<uint8_t> got;
   for (int i = 0; i < 100 && got.size() < payload.size(); ++i) {
     auto rx = srv.poll();
@@ -430,7 +428,7 @@ TEST_CASE(socket_data_port_byte_stream) {
   std::string back = recvSome(fd);
   CHECK_EQ(int(back.size()), int(payload.size()));
   CHECK(memcmp(back.data(), payload.data(), payload.size()) == 0);
-  ::close(fd);
+  net::close(fd);
 }
 
 // An immediate reconnect must be accepted: the old socket closes a moment
@@ -446,12 +444,12 @@ TEST_CASE(immediate_reconnect_is_accepted) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   CHECK(srv.clientConnected());
-  ::close(fd);                                  // no poll in between
+  net::close(fd);                                  // no poll in between
   int fd2 = connectLoopback(srv.boundPort());
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
   srv.poll();                                   // accept + liveness in one
   std::vector<uint8_t> payload = {0x52, 0x45};
-  ::send(fd2, payload.data(), payload.size(), 0);
+  net::send(fd2, payload.data(), payload.size());
   std::vector<uint8_t> got;
   for (int i = 0; i < 100 && got.size() < payload.size(); ++i) {
     auto rx = srv.poll();
@@ -461,7 +459,7 @@ TEST_CASE(immediate_reconnect_is_accepted) {
   CHECK(got == payload);
   srv.send(payload);
   CHECK_EQ(int(recvSome(fd2).size()), int(payload.size()));
-  ::close(fd2);
+  net::close(fd2);
 }
 
 // A client that stops reading briefly must NOT be disconnected: the send
@@ -492,7 +490,7 @@ TEST_CASE(slow_client_is_buffered_not_dropped) {
   size_t drained = 0;
   std::vector<uint8_t> sink(64 * 1024);
   for (int i = 0; i < 4000 && drained < expect; ++i) {
-    ssize_t n = ::recv(fd, sink.data(), sink.size(), 0);
+    long n = net::recv(fd, sink.data(), sink.size());
     if (n > 0) {
       drained += size_t(n);
     } else {
@@ -503,7 +501,7 @@ TEST_CASE(slow_client_is_buffered_not_dropped) {
   CHECK(srv.clientConnected());
   CHECK_EQ(int(drained), int(expect));
   CHECK_EQ(int(srv.txBacklog()), 0);
-  ::close(fd);
+  net::close(fd);
 }
 
 // --- review fixes (C5, C6, C17) ----------------------------------------------
@@ -548,7 +546,7 @@ TEST_CASE(client_generation_and_read_budget) {
   // read; the rest arrives on later polls intact.
   std::vector<uint8_t> payload(10000);
   for (size_t i = 0; i < payload.size(); ++i) payload[i] = uint8_t(i * 7);
-  ::send(fd, payload.data(), payload.size(), 0);
+  net::send(fd, payload.data(), payload.size());
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
   CHECK(srv.poll(0).empty());
   CHECK(srv.clientConnected());
@@ -562,7 +560,7 @@ TEST_CASE(client_generation_and_read_budget) {
   CHECK(got == payload);
 
   // A paused (zero-budget) poll still notices the client going away.
-  ::close(fd);
+  net::close(fd);
   for (int i = 0; i < 100 && srv.clientConnected(); ++i) {
     srv.poll(0);
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -574,7 +572,7 @@ TEST_CASE(client_generation_and_read_budget) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   CHECK(srv.clientGeneration() != g1);  // new client: parsers reset
-  ::close(fd2);
+  net::close(fd2);
 }
 
 // --- the real worker behind the dispatcher ---------------------------------
@@ -688,12 +686,12 @@ TEST_CASE(worker_vhf_mode_range) {
 TEST_CASE(worker_chanmem_saved_when_session_ends) {
   const std::string path = "skw_test_chanmem_session.bin";
   std::remove(path.c_str());
-  ::setenv("SKW_CHANMEM_PATH", path.c_str(), 1);
+  setEnv("SKW_CHANMEM_PATH", path.c_str());
   {
     st2w::World w(24.0, 42);
     CHECK(w.cmd(w.a, "CONNECT K6XYZ") == "CONNECT K6XYZ");
     CHECK(w.waitState(w.a, "CONNECTED", 3000));
-    CHECK(::access(path.c_str(), F_OK) != 0);  // nothing ended yet
+    CHECK(!std::ifstream(path).good());  // nothing ended yet
     CHECK(w.cmd(w.a, "DISCONNECT") == "DISCONNECT");
     CHECK(w.waitState(w.a, "LISTENING", 3500));
     for (int i = 0; i < 20; ++i) w.round();  // the save runs a pass later
@@ -702,7 +700,7 @@ TEST_CASE(worker_chanmem_saved_when_session_ends) {
     CHECK(m.load(path));
     CHECK(m.entries() > 0);
   }
-  ::setenv("SKW_CHANMEM_PATH", "-", 1);
+  setEnv("SKW_CHANMEM_PATH", "-");
   std::remove(path.c_str());
 }
 

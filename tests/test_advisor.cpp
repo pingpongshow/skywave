@@ -13,6 +13,7 @@
 #include "sim/chansim.hpp"
 #include "core/constants.hpp"
 #include <cstdio>
+#include "core/platform.hpp"
 #include "skytest.hpp"
 
 using namespace skw;
@@ -34,17 +35,17 @@ AmcConfig amcCfg() {
 }  // namespace
 
 TEST_CASE(advisor_env_config) {
-  setenv("SKW_ADVISOR", "off", 1);
-  setenv("SKW_ADVISOR_AMC_CONF", "0.8", 1);
+  setEnv("SKW_ADVISOR", "off");
+  setEnv("SKW_ADVISOR_AMC_CONF", "0.8");
   auto c = AdvisorConfig::fromEnv();
   CHECK(c.mode == AdvisorMode::Off);
   CHECK_NEAR(c.amcConf, 0.8, 1e-9);
-  setenv("SKW_ADVISOR", "assist", 1);
+  setEnv("SKW_ADVISOR", "assist");
   CHECK(AdvisorConfig::fromEnv().mode == AdvisorMode::Assist);
-  setenv("SKW_ADVISOR", "banana", 1);  // unknown -> shadow
+  setEnv("SKW_ADVISOR", "banana");  // unknown -> shadow
   CHECK(AdvisorConfig::fromEnv().mode == AdvisorMode::Shadow);
-  unsetenv("SKW_ADVISOR");
-  unsetenv("SKW_ADVISOR_AMC_CONF");
+  unsetEnv("SKW_ADVISOR");
+  unsetEnv("SKW_ADVISOR_AMC_CONF");
   CHECK(AdvisorConfig::fromEnv().mode == AdvisorMode::Shadow);  // default
 }
 

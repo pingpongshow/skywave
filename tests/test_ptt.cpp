@@ -5,12 +5,6 @@
 // drivers are exercised directly, and the watchdog is exercised through
 // the real ModemWorker with an injected clock.
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -22,6 +16,7 @@
 #include "core/clock.hpp"
 #include "core/config.hpp"
 #include "core/constants.hpp"
+#include "core/net.hpp"
 #include "dsp/updown.hpp"
 #include "phy/receiver.hpp"
 #include "io/ptt.hpp"
@@ -40,10 +35,9 @@ namespace {
 class PttServer {
  public:
   bool start(uint16_t port = 0) {
-    fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    fd_ = net::socket(AF_INET);
     if (fd_ < 0) return false;
-    int one = 1;
-    setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    net::setListenOptions(fd_);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -64,21 +58,20 @@ class PttServer {
           std::chrono::steady_clock::now() +
           std::chrono::milliseconds(int(timeoutSec * 1000));
       while (client_ < 0 && std::chrono::steady_clock::now() < deadline) {
-        client_ = ::accept(fd_, nullptr, nullptr);
+        client_ = net::accept(fd_);
         if (client_ < 0) {
           std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
       }
       if (client_ < 0) return {};
-      int fl = fcntl(client_, F_GETFL, 0);
-      fcntl(client_, F_SETFL, fl | O_NONBLOCK);
+      net::setNonBlocking(client_);
     }
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(int(timeoutSec * 1000));
     char buf[256];
     while (got_.size() < want &&
            std::chrono::steady_clock::now() < deadline) {
-      ssize_t n = ::recv(client_, buf, sizeof(buf), 0);
+      const long n = net::recv(client_, buf, sizeof(buf));
       if (n > 0) {
         got_.append(buf, size_t(n));
       } else {
@@ -90,8 +83,8 @@ class PttServer {
 
   uint16_t port() const { return port_; }
   ~PttServer() {
-    if (client_ >= 0) ::close(client_);
-    if (fd_ >= 0) ::close(fd_);
+    if (client_ >= 0) net::close(client_);
+    if (fd_ >= 0) net::close(fd_);
   }
 
  private:

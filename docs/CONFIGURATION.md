@@ -39,7 +39,7 @@ For each key:
 - Unknown keys are preserved as on any save.
 - If the file **no longer exists or cannot be parsed** (no `key = value`
   lines at all), the live configuration is written in full, as before.
-- The write is atomic (temp file + `rename`) and the file is mode `0600`
+- The write is atomic (temp file + `rename`) and the file is mode `0600` (Windows: access for its owner and the system only)
   because it holds `crypto.psk`, exactly as for a plain save.
 
 A CLI override differs from the loaded base, so it is persisted on exit

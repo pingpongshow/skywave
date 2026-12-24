@@ -150,6 +150,10 @@ on breaking wire changes, never for releases. `kWireVersion` is 1,
 3. The source archive is the one GitHub makes from the public tag. Do not
    attach one made with `git archive` from a private working copy: it would
    contain the files that are kept out of the public repository.
+   Downloads: run the "Release builds" workflow on the public commit that is
+   to be tagged. It builds, tests and packs every platform with and without
+   encryption (`packaging/package.sh`). Attach its artifacts to the release;
+   the workflow publishes nothing itself.
 4. Record the conformance CSVs and the suite/gate outputs alongside the
    tag (release notes).
 

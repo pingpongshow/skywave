@@ -90,14 +90,14 @@ TEST_CASE(st2_faults_dropout_starvation_reconnect_abort) {
   // Control client drops and reconnects mid-session: commands keep
   // working on the new connection. Close first, let the server's poll
   // notice the drop, then reconnect (one-client-per-port policy).
-  ::close(w.a.ctrlFd);
+  net::close(w.a.ctrlFd);
   w.a.ctrlFd = -1;
   for (int i = 0; i < 5; ++i) w.round();
   w.a.reconnectCtrl();
   for (int i = 0; i < 10; ++i) w.round();
   CHECK(w.cmd(w.a, "STATE") == "STATE CONNECTED");
   // Data client reconnect: subsequently delivered bytes still arrive.
-  ::close(w.b.dataFd);
+  net::close(w.b.dataFd);
   w.b.dataFd = -1;
   for (int i = 0; i < 5; ++i) w.round();
   w.b.reconnectData();

@@ -12,7 +12,13 @@ namespace log {
 void setLevel(LogLevel lvl);
 // Empty path closes any open log file (stderr only).
 bool setFile(const std::string& path);
-void write(LogLevel lvl, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+#if defined(__MINGW32__) && !defined(__clang__)
+#define SKW_PRINTF gnu_printf  // the C99 formats, not the old Windows ones
+#else
+#define SKW_PRINTF printf
+#endif
+void write(LogLevel lvl, const char* fmt, ...)
+    __attribute__((format(SKW_PRINTF, 2, 3)));
 }  // namespace log
 
 #define SKW_TRACE(...) ::skw::log::write(::skw::LogLevel::Trace, __VA_ARGS__)

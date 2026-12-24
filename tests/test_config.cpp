@@ -1,5 +1,13 @@
 #include <sys/stat.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
+
+#ifdef _WIN32
+#include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
+#endif
 
 #include <cstdio>
 #include <fstream>
@@ -15,6 +23,30 @@ using namespace skw;
 namespace {
 std::string tmpPath(const char* name) {
   return std::string("skw_test_") + name + ".ini";
+}
+
+// Only the owner can read the file (Windows: nobody but owner and system).
+bool isPrivate(const std::string& path) {
+#ifdef _WIN32
+  char* sddl = nullptr;
+  PSECURITY_DESCRIPTOR sd = nullptr;
+  if (GetNamedSecurityInfoA(path.c_str(), SE_FILE_OBJECT,
+                            DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                            nullptr, nullptr, &sd) != ERROR_SUCCESS) {
+    return false;
+  }
+  ConvertSecurityDescriptorToStringSecurityDescriptorA(
+      sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &sddl, nullptr);
+  const std::string got = sddl ? sddl : "";
+  LocalFree(sddl);
+  LocalFree(sd);
+  if (got == "D:P(A;;FA;;;OW)(A;;FA;;;SY)") return true;
+  std::printf("  permissions: %s\n", got.c_str());
+  return false;
+#else
+  struct stat st {};
+  return ::stat(path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600;
+#endif
 }
 }  // namespace
 
@@ -282,13 +314,13 @@ TEST_CASE(config_save_is_private_and_atomic) {
     std::ofstream f(path);
     f << "stale\n";
   }
+#ifndef _WIN32
   ::chmod(path.c_str(), 0644);
+#endif
   Config c;
   c.cryptoPsk = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
   CHECK(c.save(path));
-  struct stat st {};
-  CHECK(::stat(path.c_str(), &st) == 0);
-  CHECK_EQ(int(st.st_mode & 0777), 0600);
+  CHECK(isPrivate(path));
   Config d;
   CHECK(d.load(path));
   CHECK_EQ(d.cryptoPsk, c.cryptoPsk);
@@ -429,9 +461,7 @@ TEST_CASE(config_merge_runtime_change_saved) {
   CHECK(d.load(path));
   CHECK_EQ(d.callsign, "K1ABC");
   CHECK_EQ(d.maxRetries, 7);
-  struct stat st {};
-  CHECK(::stat(path.c_str(), &st) == 0);
-  CHECK_EQ(int(st.st_mode & 0777), 0600);
+  CHECK(isPrivate(path));
   std::remove(path.c_str());
 }
 
@@ -494,9 +524,7 @@ TEST_CASE(config_merge_missing_or_garbage_file_writes_live) {
   CHECK(d.load(path));
   CHECK_EQ(d.callsign, "K1ABC");
   CHECK_EQ(d.maxRetries, 3);
-  struct stat st {};
-  CHECK(::stat(path.c_str(), &st) == 0);
-  CHECK_EQ(int(st.st_mode & 0777), 0600);
+  CHECK(isPrivate(path));
   writeFile(path, "this is not an ini file\n");  // unparseable: same
   CHECK(live.saveMerged(path, base));
   Config e;

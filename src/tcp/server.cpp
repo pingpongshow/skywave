@@ -1,22 +1,17 @@
 #include "tcp/server.hpp"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <algorithm>
-#include <cerrno>
-#include <cstring>
+
+#include "core/net.hpp"
 
 namespace skw {
 
 namespace {
-void setNonBlocking(int fd) {
-  int fl = fcntl(fd, F_GETFL, 0);
-  fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+// The other end has closed or the connection broke, with nothing left unread.
+bool peerGone(int fd) {
+  uint8_t probe;
+  const long n = net::recv(fd, &probe, 1, MSG_PEEK);
+  return n == 0 || (n < 0 && !net::wouldBlock(net::lastError()));
 }
 }  // namespace
 
@@ -24,31 +19,30 @@ TcpServer::~TcpServer() { close(); }
 
 bool TcpServer::open(uint16_t port) {
   close();
-  listen_ = ::socket(AF_INET, SOCK_STREAM, 0);
+  listen_ = net::socket(AF_INET);
   if (listen_ < 0) return false;
-  int one = 1;
-  setsockopt(listen_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+  net::setListenOptions(listen_);
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   addr.sin_port = htons(port);
   if (bind(listen_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0 ||
       ::listen(listen_, 2) < 0) {
-    ::close(listen_);
+    net::close(listen_);
     listen_ = -1;
     return false;
   }
   socklen_t len = sizeof(addr);
   getsockname(listen_, reinterpret_cast<sockaddr*>(&addr), &len);
   boundPort_ = ntohs(addr.sin_port);
-  setNonBlocking(listen_);
+  net::setNonBlocking(listen_);
   return true;
 }
 
 void TcpServer::close() {
   dropClient();
   if (listen_ >= 0) {
-    ::close(listen_);
+    net::close(listen_);
     listen_ = -1;
   }
   boundPort_ = 0;
@@ -56,7 +50,7 @@ void TcpServer::close() {
 
 void TcpServer::dropClient() {
   if (client_ >= 0) {
-    ::close(client_);
+    net::close(client_);
     client_ = -1;
   }
   txBuf_.clear();  // a fresh client must not inherit a dead one's tail
@@ -68,7 +62,7 @@ std::vector<uint8_t> TcpServer::poll(size_t maxRead) {
 
   // Accept: first connection wins; extras are closed immediately.
   for (;;) {
-    int fd = ::accept(listen_, nullptr, nullptr);
+    int fd = net::accept(listen_);
     if (fd < 0) break;
     // A client that reconnects at once (the companion app's Connect while
     // connected, or a restart) closes its old socket a moment before the
@@ -76,26 +70,16 @@ std::vector<uint8_t> TcpServer::poll(size_t maxRead) {
     // close - so the newcomer was refused as an "extra" and the app saw
     // a data-socket error. If the current client has already closed (EOF
     // with nothing left unread), drop it and take the newcomer.
-    if (client_ >= 0) {
-      uint8_t probe;
-      const ssize_t n = ::recv(client_, &probe, 1, MSG_PEEK | MSG_DONTWAIT);
-      if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
-        dropClient();
-      }
-    }
+    if (client_ >= 0 && peerGone(client_)) dropClient();
     if (client_ < 0) {
-      setNonBlocking(fd);
-      int one = 1;
-      setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-#ifdef SO_NOSIGPIPE
-      // A client vanishing mid-send must never SIGPIPE the modem
-      // process (found by ST2 fault injection).
-      setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-#endif
+      net::setNonBlocking(fd);
+      // Includes no SIGPIPE: a client vanishing mid-send must never end
+      // the modem process (found by ST2 fault injection).
+      net::setStreamOptions(fd);
       client_ = fd;
       ++clientGen_;
     } else {
-      ::close(fd);  // one client per port
+      net::close(fd);  // one client per port
     }
   }
 
@@ -105,17 +89,13 @@ std::vector<uint8_t> TcpServer::poll(size_t maxRead) {
   if (maxRead == 0) {
     // Backpressure: read nothing, but still notice an orderly close so a
     // vanished client is not held until the backlog drains.
-    uint8_t probe;
-    const ssize_t n = ::recv(client_, &probe, 1, MSG_PEEK | MSG_DONTWAIT);
-    if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
-      dropClient();
-    }
+    if (peerGone(client_)) dropClient();
     return rx;
   }
   uint8_t buf[4096];
   while (rx.size() < maxRead) {
     const size_t want = std::min(sizeof(buf), maxRead - rx.size());
-    ssize_t n = ::recv(client_, buf, want, 0);
+    const long n = net::recv(client_, buf, want);
     if (n > 0) {
       rx.insert(rx.end(), buf, buf + n);
       continue;
@@ -124,7 +104,7 @@ std::vector<uint8_t> TcpServer::poll(size_t maxRead) {
       dropClient();
       break;
     }
-    if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+    if (net::wouldBlock(net::lastError())) break;
     dropClient();  // error
     break;
   }
@@ -146,20 +126,15 @@ void TcpServer::send(const std::vector<uint8_t>& bytes) {
 // bound.
 void TcpServer::flush() {
   if (client_ < 0 || txBuf_.empty()) return;
-#ifdef MSG_NOSIGNAL
-  constexpr int kSendFlags = MSG_NOSIGNAL;  // Linux: no SIGPIPE
-#else
-  constexpr int kSendFlags = 0;  // macOS: SO_NOSIGPIPE set at accept
-#endif
   size_t off = 0;
   while (off < txBuf_.size()) {
-    ssize_t n = ::send(client_, txBuf_.data() + off, txBuf_.size() - off,
-                       kSendFlags);
+    const long n =
+        net::send(client_, txBuf_.data() + off, txBuf_.size() - off);
     if (n > 0) {
       off += size_t(n);
       continue;
     }
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+    if (n < 0 && net::wouldBlock(net::lastError())) break;
     txBuf_.clear();
     dropClient();  // error
     return;

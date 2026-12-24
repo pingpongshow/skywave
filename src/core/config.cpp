@@ -1,8 +1,13 @@
 #include "core/config.hpp"
 
+#ifdef _WIN32
+#include <windows.h>
+#include <sddl.h>
+#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -506,6 +511,36 @@ std::string renderIni(const IniEntries& entries) {
 // holds the PSK), flush it to disk, then rename over the target. A crash
 // mid-write can no longer leave a truncated config, and the PSK is never
 // world-readable, not even for an instant.
+#ifdef _WIN32
+bool writePrivateAtomic(const std::string& path, const std::string& data) {
+  const std::string tmp =
+      path + ".tmp." + std::to_string(GetCurrentProcessId());
+  // Access for the file's owner and the system only, nothing inherited.
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(
+          "D:P(A;;FA;;;OW)(A;;FA;;;SY)", SDDL_REVISION_1,
+          &sa.lpSecurityDescriptor, nullptr)) {
+    return false;
+  }
+  DeleteFileA(tmp.c_str());  // an old one would keep its own permissions
+  const HANDLE h = CreateFileA(tmp.c_str(), GENERIC_WRITE, 0, &sa, CREATE_NEW,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+  LocalFree(sa.lpSecurityDescriptor);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  DWORD put = 0;
+  const bool wrote =
+      WriteFile(h, data.data(), DWORD(data.size()), &put, nullptr) &&
+      put == data.size() && FlushFileBuffers(h);
+  CloseHandle(h);
+  if (!wrote || !MoveFileExA(tmp.c_str(), path.c_str(),
+                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    DeleteFileA(tmp.c_str());
+    return false;
+  }
+  return true;
+}
+#else
 bool writePrivateAtomic(const std::string& path, const std::string& data) {
   const std::string tmp = path + ".tmp." + std::to_string(::getpid());
   const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -526,6 +561,7 @@ bool writePrivateAtomic(const std::string& path, const std::string& data) {
   }
   return true;
 }
+#endif
 
 std::map<std::string, std::string> toMap(const IniEntries& e) {
   std::map<std::string, std::string> m;

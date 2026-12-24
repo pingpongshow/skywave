@@ -87,7 +87,7 @@ TEST_CASE(lru_eviction) {
 }
 
 TEST_CASE(persistence_round_trip) {
-  std::string path = "/tmp/skw_test_chanmem.bin";
+  std::string path = "skw_test_chanmem.bin";
   {
     ChannelMemory cm;
     cm.record(key(1), stats(9, 0.25), 1000.0);
@@ -120,7 +120,7 @@ double fakeWall() { return g_fakeWall; }
 TEST_CASE(persisted_ages_use_wall_clock) {
   // C3: the engine clock restarts at boot; persisted entries must age by
   // wall time, and a timestamp in the future must never raise the mode.
-  std::string path = "/tmp/skw_test_chanmem_wall.bin";
+  std::string path = "skw_test_chanmem_wall.bin";
   g_fakeWall = 1.7e9;
   {
     ChannelMemory cm;

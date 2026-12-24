@@ -6,8 +6,8 @@ interface to a transceiver: HF SSB rigs (300-3000 Hz audio) and, with the
 VHF-FM profile, FM rigs with a 9600-capable data port. Applications talk
 to it over three localhost TCP ports.
 
-**Status:** v1.3.0 (2026-12-24), the first public release
-([notes](docs/releases/v1.3.0.md), [downloads](https://github.com/pingpongshow/skywave/releases)).
+**Status:** v1.3.1 (2026-12-24), for macOS, Linux and Windows
+([notes](docs/releases/v1.3.1.md), [downloads](https://github.com/pingpongshow/skywave/releases)).
 Every result below comes from simulation (Watterson HF channels, an FM radio emulator, and a
 two-modem world running the real modem process), plus real-audio-device
 tests of earlier versions. It has **not been confirmed on the air**: try it
@@ -51,6 +51,23 @@ app that owns the rig.
 **Skywave Link** is that companion (chat, mail, files, BBS, APRS, voice,
 QSY); it lives in its own repository, `skywave-link`.
 
+## Download
+
+Ready-built versions are on the
+[releases page](https://github.com/pingpongshow/skywave/releases), all with
+the GUI and voice:
+
+| System | File |
+|---|---|
+| Windows 10 (1903) or later, 64-bit | `windows-x64` |
+| Mac, Apple silicon, macOS 15 or later | `macos-arm64` |
+| Linux PC, 64-bit, glibc 2.35 or later | `linux-x86_64` |
+| Linux on 64-bit ARM (Raspberry Pi OS 64-bit) | `linux-arm64` |
+
+Files ending in `-encryption` can also encrypt. Many countries forbid
+encrypted transmissions on amateur frequencies: use it only where your
+licence allows it. `README-FIRST.txt` in each download says how to start it.
+
 ## Build
 
 Requirements: CMake 3.20+, a C++20 compiler, pkg-config, and
@@ -63,7 +80,10 @@ Requirements: CMake 3.20+, a C++20 compiler, pkg-config, and
 | SDL2 + OpenGL | GUI (`ENABLE_GUI`, on by default; skipped if absent) |
 | libsodium | encryption (`ENABLE_CRYPTO`, off by default) |
 
-On macOS: `brew install cmake pkg-config portaudio zstd codec2 sdl2 libsodium`.
+- macOS: `brew install cmake pkg-config portaudio zstd codec2 sdl2 libsodium`
+- Debian/Ubuntu: `sudo apt install g++ cmake pkg-config portaudio19-dev libzstd-dev libcodec2-dev libsdl2-dev libsodium-dev`
+- Windows: [MSYS2](https://www.msys2.org), in its UCRT64 terminal:
+  `pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,portaudio,zstd,codec2,SDL2,libsodium}`
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -73,10 +93,6 @@ cmake --build build -j8
 ```bash
 cmake -S . -B build-crypto -DENABLE_CRYPTO=ON
 ```
-
-A ready-built Mac version (Apple silicon) is on the
-[releases page](https://github.com/pingpongshow/skywave/releases); it has the
-GUI and voice, not encryption.
 
 Codec2 is LGPL-2.1: the default build links it dynamically. For a static
 or single-file distribution, configure `-DENABLE_VOICE=OFF` or take on the
@@ -97,7 +113,7 @@ LGPL obligations ([THIRD_PARTY.md](THIRD_PARTY.md)).
 | voice | 9102 | framed PCM16 voice (voice builds only) |
 
 `--config` names an INI file that is loaded at start and saved on exit
-(atomically, mode 0600, merged with any edits made to the file while the
+(atomically, readable only by you, merged with any edits made to the file while the
 modem ran). The full CLI, INI schema and environment knobs are in
 [CONFIGURATION.md](docs/CONFIGURATION.md); the ports and command set in
 [INTERFACES.md](docs/INTERFACES.md); drive-level calibration

@@ -1,15 +1,11 @@
 #include "io/ptt.hpp"
 
-#include <arpa/inet.h>
+#ifndef _WIN32
 #include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <poll.h>
 #include <sys/ioctl.h>
-#include <sys/socket.h>
 #include <termios.h>
 #include <unistd.h>
+#endif
 
 #include <cerrno>
 #include <chrono>
@@ -20,6 +16,7 @@
 #include <vector>
 
 #include "core/log.hpp"
+#include "core/net.hpp"
 
 namespace skw {
 namespace {
@@ -41,6 +38,104 @@ class NullPtt final : public PttDriver {
 };
 
 // --- RTS / DTR --------------------------------------------------------------
+#ifdef _WIN32
+class SerialPtt final : public PttDriver {
+ public:
+  SerialPtt(const std::string& device, int baud, bool useRts,
+            PttOtherLine other)
+      : device_(device), baud_(baud), useRts_(useRts), other_(other) {
+    open();
+  }
+  ~SerialPtt() override {
+    if (h_ != INVALID_HANDLE_VALUE) {
+      lower();
+      CloseHandle(h_);
+    }
+  }
+
+  bool key() override { return set(useRts_ ? SETRTS : SETDTR); }
+  bool unkey() override { return lower(); }
+  bool healthy() const override { return h_ != INVALID_HANDLE_VALUE; }
+  const char* name() const override { return useRts_ ? "RTS" : "DTR"; }
+  std::string lastError() const override { return err_; }
+
+ private:
+  bool open() {
+    if (h_ != INVALID_HANDLE_VALUE) return true;
+    if (device_.empty()) {
+      err_ = "no ptt_port configured";
+      return false;
+    }
+    // COM10 and up are only reachable through the device namespace.
+    const std::string path =
+        device_.rfind("\\\\", 0) == 0 ? device_ : "\\\\.\\" + device_;
+    h_ = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                     OPEN_EXISTING, 0, nullptr);
+    if (h_ == INVALID_HANDLE_VALUE) {
+      err_ = device_ + ": " + net::errorText(int(GetLastError()));
+      return false;
+    }
+    // No flow control (it would fight us for RTS), and the keying line low:
+    // some drivers assert both lines on open.
+    DCB dcb{};
+    dcb.DCBlength = sizeof(dcb);
+    if (!GetCommState(h_, &dcb)) return fail("not a serial port");
+    dcb.BaudRate = DWORD(baud_ > 0 ? baud_ : 38400);
+    dcb.fBinary = TRUE;
+    dcb.fParity = FALSE;
+    dcb.fOutxCtsFlow = FALSE;
+    dcb.fOutxDsrFlow = FALSE;
+    dcb.fDsrSensitivity = FALSE;
+    dcb.fOutX = FALSE;
+    dcb.fInX = FALSE;
+    dcb.fNull = FALSE;
+    dcb.fAbortOnError = FALSE;
+    dcb.ByteSize = 8;
+    dcb.Parity = NOPARITY;
+    dcb.StopBits = ONESTOPBIT;
+    const bool rtsHigh = !useRts_ && lineHigh(dcb.fRtsControl);
+    const bool dtrHigh = useRts_ && lineHigh(dcb.fDtrControl);
+    dcb.fRtsControl = rtsHigh ? RTS_CONTROL_ENABLE : RTS_CONTROL_DISABLE;
+    dcb.fDtrControl = dtrHigh ? DTR_CONTROL_ENABLE : DTR_CONTROL_DISABLE;
+    if (!SetCommState(h_, &dcb)) return fail("set up port");
+    if (!EscapeCommFunction(h_, useRts_ ? CLRRTS : CLRDTR)) {
+      return fail(useRts_ ? "clear RTS" : "clear DTR");
+    }
+    err_.clear();
+    SKW_INFO("ptt: %s on %s (%d baud)", name(), device_.c_str(), baud_);
+    return true;
+  }
+
+  // The unused line: the operator's choice, or as the port had it.
+  bool lineHigh(DWORD current) const {
+    if (other_ == PttOtherLine::Leave) return current != 0;
+    return other_ == PttOtherLine::High;
+  }
+
+  bool fail(const char* what) {
+    err_ = device_ + ": " + what + ": " + net::errorText(int(GetLastError()));
+    CloseHandle(h_);
+    h_ = INVALID_HANDLE_VALUE;
+    return false;
+  }
+
+  bool set(DWORD function) {
+    if (h_ == INVALID_HANDLE_VALUE && !open()) return false;
+    if (EscapeCommFunction(h_, function)) return true;
+    return fail("set line");
+  }
+  // Reopens a failed port too: the worker retries the release, and it must
+  // be able to recover a USB serial port that vanished.
+  bool lower() { return set(useRts_ ? CLRRTS : CLRDTR); }
+
+  std::string device_;
+  int baud_ = 38400;
+  bool useRts_ = true;
+  PttOtherLine other_ = PttOtherLine::Leave;
+  HANDLE h_ = INVALID_HANDLE_VALUE;
+  std::string err_;
+};
+#else
 class SerialPtt final : public PttDriver {
  public:
   SerialPtt(const std::string& device, int baud, bool useRts,
@@ -159,6 +254,7 @@ class SerialPtt final : public PttDriver {
   int fd_ = -1;
   std::string err_;
 };
+#endif  // _WIN32
 
 // --- TCP --------------------------------------------------------------------
 // `KEY\n` / `UNKEY\n` to a companion-app PTT server (INTERFACES.md). The
@@ -187,7 +283,7 @@ class TcpPtt final : public PttDriver {
     if (fd_ >= 0) {
       if (connecting_) connected(kConnectWaitMs);
       send("UNKEY\n");
-      ::close(fd_);
+      net::close(fd_);
     }
   }
 
@@ -270,11 +366,21 @@ class TcpPtt final : public PttDriver {
     return false;
   }
 
+  static bool isLoopback(const Endpoint& e) {
+    if (e.family == AF_INET) {
+      sockaddr_in a;
+      std::memcpy(&a, &e.addr, sizeof(a));
+      return (ntohl(a.sin_addr.s_addr) >> 24) == 127;
+    }
+    sockaddr_in6 a;
+    std::memcpy(&a, &e.addr, sizeof(a));
+    return e.family == AF_INET6 && IN6_IS_ADDR_LOOPBACK(&a.sin6_addr);
+  }
+
   bool startConnect(const Endpoint& e) {
-    int fd = ::socket(e.family, SOCK_STREAM, 0);
+    int fd = net::socket(e.family);
     if (fd < 0) {
-      err_ = "socket: ";
-      err_ += std::strerror(errno);
+      err_ = "socket: " + net::errorText(net::lastError());
       return false;
     }
     // A remote or dead endpoint must not stall the worker, so the socket
@@ -283,22 +389,18 @@ class TcpPtt final : public PttDriver {
     // finished by later calls (connected()). Sending on a socket whose
     // connect has not completed fails with ENOTCONN - which used to tear
     // the fresh socket down again, so a reconnect could never succeed.
-    int fl = fcntl(fd, F_GETFL, 0);
-    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    net::setNonBlocking(fd);
+    if (isLoopback(e)) net::setLoopbackConnectOptions(fd);
     const int rc =
         ::connect(fd, reinterpret_cast<const sockaddr*>(&e.addr), e.len);
-    if (rc < 0 && errno != EINPROGRESS && errno != EALREADY &&
-        errno != EISCONN) {
-      err_ = host_ + ":" + std::to_string(port_) + ": " + std::strerror(errno);
-      ::close(fd);
+    const int e2 = rc < 0 ? net::lastError() : 0;
+    if (rc < 0 && !net::connectPending(e2)) {
+      err_ = host_ + ":" + std::to_string(port_) + ": " + net::errorText(e2);
+      net::close(fd);
       return false;
     }
-    connecting_ = rc < 0 && errno != EISCONN;
-    int one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-#ifdef SO_NOSIGPIPE
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-#endif
+    connecting_ = rc < 0;
+    net::setStreamOptions(fd);
     fd_ = fd;
     err_.clear();
     if (connecting_) return connected(kConnectWaitMs);
@@ -314,10 +416,10 @@ class TcpPtt final : public PttDriver {
     if (fd_ < 0 || connecting_) return false;
     char buf[64];
     for (;;) {
-      const ssize_t n = ::recv(fd_, buf, sizeof(buf), 0);
+      const long n = net::recv(fd_, buf, sizeof(buf));
       if (n > 0) continue;  // replies are not part of the protocol
-      return n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK &&
-                        errno != EINTR);
+      const int e = net::lastError();
+      return n == 0 || (!net::wouldBlock(e) && e != EINTR);
     }
   }
 
@@ -326,19 +428,15 @@ class TcpPtt final : public PttDriver {
   bool connected(int waitMs) {
     if (fd_ < 0) return false;
     if (!connecting_) return true;
-    pollfd p{fd_, POLLOUT, 0};
-    const int r = ::poll(&p, 1, waitMs);
-    if (r == 0) {
+    int soErr = 0;
+    if (net::waitConnect(fd_, waitMs, soErr) == 0) {
       err_ = "ptt server connect in progress";
       return false;
     }
-    int soErr = 0;
-    socklen_t len = sizeof(soErr);
-    if (r < 0 || getsockopt(fd_, SOL_SOCKET, SO_ERROR, &soErr, &len) < 0 ||
-        soErr != 0) {
+    if (soErr != 0) {
       err_ = host_ + ":" + std::to_string(port_) + ": " +
-             std::strerror(soErr ? soErr : errno);
-      ::close(fd_);
+             net::errorText(soErr);
+      net::close(fd_);
       fd_ = -1;
       connecting_ = false;
       return false;
@@ -351,27 +449,23 @@ class TcpPtt final : public PttDriver {
 
   bool send(const char* line) {
     if (peerClosed()) {
-      ::close(fd_);
+      net::close(fd_);
       fd_ = -1;
     }
     if (fd_ < 0 && !connectSocket()) return false;
     if (!connected(0)) return false;  // caller retries (worker unkey retry)
-#ifdef MSG_NOSIGNAL
-    const int flags = MSG_NOSIGNAL;
-#else
-    const int flags = 0;
-#endif
     const size_t len = std::strlen(line);
-    const ssize_t n = ::send(fd_, line, len, flags);
-    if (n == ssize_t(len)) return true;
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+    const long n = net::send(fd_, line, len);
+    const int e = n < 0 ? net::lastError() : 0;
+    if (n == long(len)) return true;
+    if (n < 0 && net::wouldBlock(e)) {
       // A PTT server that is not draining a 6-byte write is broken; treat
       // it as failed rather than buffering keying commands.
       err_ = "ptt server not accepting writes";
       return false;
     }
-    err_ = std::string("send: ") + std::strerror(errno);
-    ::close(fd_);
+    err_ = "send: " + net::errorText(e);
+    net::close(fd_);
     fd_ = -1;
     return false;
   }

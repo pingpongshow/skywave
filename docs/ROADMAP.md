@@ -1513,6 +1513,14 @@ verified, then fixed in severity order (details:
 
 Verification: default suite 46/46, crypto 45/45 (each fix has a test).
 
+### v1.3.1 (2026-12-24)
+
+Windows port (serial and TCP PTT, TCP ports, private config file, release of
+the radio when the console closes) and ready-built downloads for Windows,
+Linux and macOS, each with and without encryption, built and tested by
+`.github/workflows/release-builds.yml`. The modem itself is unchanged.
+Release notes: docs/releases/v1.3.1.md.
+
 ### v1.3.0 (2026-12-24)
 
 First public release: two full code reviews and their fixes (keying and

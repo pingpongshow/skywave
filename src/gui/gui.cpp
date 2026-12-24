@@ -17,6 +17,7 @@
 #include "backends/imgui_impl_sdlrenderer2.h"
 #include "core/constants.hpp"
 #include "core/log.hpp"
+#include "core/platform.hpp"
 #include "core/strutil.hpp"
 #include "link/frame.hpp"
 #include "imgui.h"
@@ -122,10 +123,16 @@ std::string modeArg(int idx) {
   return idx == 0 ? "AUTO" : "M" + std::to_string(idx + kFirstMode - 1);
 }
 
+#if defined(_WIN32)
+constexpr const char* kSerialPortHint = "COM3";
+#elif defined(__APPLE__)
+constexpr const char* kSerialPortHint = "/dev/cu.usbserial-...";
+#else
+constexpr const char* kSerialPortHint = "/dev/ttyUSB0";
+#endif
+
 std::string clockNow() {
-  const std::time_t t = std::time(nullptr);
-  std::tm tm{};
-  localtime_r(&t, &tm);
+  const std::tm tm = localTime(std::time(nullptr));
   char b[16];
   std::strftime(b, sizeof(b), "%H:%M:%S", &tm);
   return b;
@@ -440,6 +447,9 @@ void Gui::fitWindowToDisplay(int reqW, int reqH) {
 }
 
 bool Gui::init(int width, int height) {
+#ifdef _WIN32
+  SDL_SetMainReady();  // main() is ours, not SDL's
+#endif
   if (SDL_Init(SDL_INIT_VIDEO) != 0) {
     SKW_WARN("gui: SDL_Init failed (%s) - staying headless", SDL_GetError());
     return false;
@@ -1533,7 +1543,7 @@ void Gui::drawPttTab() {
   rowLabel("Port");
   ImGui::SetNextItemWidth(260);
   const bool enter = ImGui::InputTextWithHint(
-      "##pttp", ctl_.pttMethod == 4 ? "host:port" : "/dev/cu.usbserial-...", ctl_.pttPort,
+      "##pttp", ctl_.pttMethod == 4 ? "host:port" : kSerialPortHint, ctl_.pttPort,
       sizeof(ctl_.pttPort), ImGuiInputTextFlags_EnterReturnsTrue);
   ImGui::SameLine();
   if (ImGui::Button("Set##pttp") || enter) actPttPort();

@@ -6,11 +6,6 @@
 // endurance scenarios).
 #pragma once
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -25,6 +20,8 @@
 #include <vector>
 
 #include "core/clock.hpp"
+#include "core/net.hpp"
+#include "core/platform.hpp"
 #include "sim/fmradio.hpp"
 #include "sim/radiochain.hpp"
 #include "tcp/server.hpp"
@@ -46,7 +43,9 @@ using namespace skw;
 // which cost four wrong attributions before the cause was spotted.
 // setenv(..., 0) does not overwrite, so an explicit path still wins.
 struct ChanMemIsolation {
-  ChanMemIsolation() { ::setenv("SKW_CHANMEM_PATH", "-", 0); }
+  ChanMemIsolation() {
+    if (!std::getenv("SKW_CHANMEM_PATH")) setEnv("SKW_CHANMEM_PATH", "-");
+  }
 };
 inline const ChanMemIsolation kChanMemIsolation{};
 
@@ -57,18 +56,22 @@ constexpr double kRoundSec = double(kRoundSamples) / kFsAudio;
 // The harness's own raw client sockets must not SIGPIPE the binary
 // (server may drop a client at any moment during fault runs).
 struct SigpipeGuard {
-  SigpipeGuard() { std::signal(SIGPIPE, SIG_IGN); }
+  SigpipeGuard() {
+#ifdef SIGPIPE
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
+  }
 };
 inline SigpipeGuard g_sigpipeGuard;
 
 inline int connectLoopback(uint16_t port) {
-  int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  int fd = net::socket(AF_INET);
   sockaddr_in a{};
   a.sin_family = AF_INET;
   a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   a.sin_port = htons(port);
   if (::connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
-    ::close(fd);
+    net::close(fd);
     return -1;
   }
   return fd;
@@ -238,17 +241,17 @@ struct Node {
     reconnectCtrl();
   }
   ~Node() {
-    if (dataFd >= 0) ::close(dataFd);
-    if (ctrlFd >= 0) ::close(ctrlFd);
+    if (dataFd >= 0) net::close(dataFd);
+    if (ctrlFd >= 0) net::close(ctrlFd);
   }
 
   void reconnectData() {
-    if (dataFd >= 0) ::close(dataFd);
+    if (dataFd >= 0) net::close(dataFd);
     dataFd = connectLoopback(dataSrv.boundPort());
     dataCliSent = dataSrvRecv = dataSrvSent = dataCliRecv = 0;
   }
   void reconnectCtrl() {
-    if (ctrlFd >= 0) ::close(ctrlFd);
+    if (ctrlFd >= 0) net::close(ctrlFd);
     ctrlFd = connectLoopback(ctrlSrv.boundPort());
     ctrlCliSent = ctrlSrvRecv = ctrlSrvSent = ctrlCliRecv = 0;
   }
@@ -259,7 +262,7 @@ struct Node {
     const auto* b = static_cast<const uint8_t*>(p);
     size_t off = 0;
     while (off < n) {
-      const ssize_t k = ::send(dataFd, b + off, n - off, 0);
+      const long k = net::send(dataFd, b + off, n - off);
       if (k <= 0) break;
       off += size_t(k);
     }
@@ -273,7 +276,7 @@ struct Node {
     if (ctrlFd < 0) return;
     size_t off = 0;
     while (off < line.size()) {
-      const ssize_t k = ::send(ctrlFd, line.data() + off, line.size() - off, 0);
+      const long k = net::send(ctrlFd, line.data() + off, line.size() - off);
       if (k <= 0) break;
       off += size_t(k);
     }
@@ -345,17 +348,17 @@ struct Node {
     // Client side: everything the server has sent so far, whole.
     char buf[4096];
     auto readCtrl = [&] {
-      ssize_t n;
+      long n;
       while (ctrlFd >= 0 &&
-             (n = ::recv(ctrlFd, buf, sizeof(buf), MSG_DONTWAIT)) > 0) {
+             (n = net::recvNow(ctrlFd, buf, sizeof(buf))) > 0) {
         ctrlAcc.append(buf, size_t(n));
         ctrlCliRecv += uint64_t(n);
       }
     };
     auto readData = [&] {
-      ssize_t n;
+      long n;
       while (dataFd >= 0 &&
-             (n = ::recv(dataFd, buf, sizeof(buf), MSG_DONTWAIT)) > 0) {
+             (n = net::recvNow(dataFd, buf, sizeof(buf))) > 0) {
         dataAcc.insert(dataAcc.end(), buf, buf + n);
         dataCliRecv += uint64_t(n);
       }

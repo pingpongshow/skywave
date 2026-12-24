@@ -1,6 +1,10 @@
 #include "worker.hpp"
 
+#ifdef _WIN32
+#include <direct.h>
+#else
 #include <sys/stat.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -13,6 +17,7 @@
 #include "core/strutil.hpp"
 #include "sim/chansim.hpp"
 #include "core/log.hpp"
+#include "core/platform.hpp"
 #include "link/frame.hpp"
 #include "dsp/fft.hpp"
 #include "phy/framer.hpp"
@@ -284,11 +289,15 @@ std::string ModemWorker::defaultChanMemPath() {
     const std::string p(over);
     return (p.empty() || p == "-") ? std::string{} : p;
   }
-  const char* home = getenv("HOME");
-  if (!home || !*home) return {};
-  const std::string dir = std::string(home) + "/.skywave";
+  const std::string home = homeDir();
+  if (home.empty()) return {};
+  const std::string dir = home + "/.skywave";
   // Best-effort: a missing directory simply means no persistence.
+#ifdef _WIN32
+  ::_mkdir(dir.c_str());
+#else
   ::mkdir(dir.c_str(), 0700);
+#endif
   return dir + "/chanmem.bin";
 }
 

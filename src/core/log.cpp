@@ -1,5 +1,7 @@
 #include "core/log.hpp"
 
+#include "core/platform.hpp"
+
 #include <atomic>
 #include <cstdio>
 #include <ctime>
@@ -47,8 +49,7 @@ void write(LogLevel lvl, const char* fmt, ...) {
 
   timespec ts{};
   clock_gettime(CLOCK_REALTIME, &ts);
-  tm tmv{};
-  localtime_r(&ts.tv_sec, &tmv);
+  const tm tmv = localTime(ts.tv_sec);
   char stamp[32];
   snprintf(stamp, sizeof stamp, "%02d:%02d:%02d.%03d", tmv.tm_hour, tmv.tm_min,
            tmv.tm_sec, int(ts.tv_nsec / 1000000));
