@@ -120,6 +120,8 @@ windows-*)
     { pacman -Q "$pkg"; echo; [ -d "$lic" ] && find "$lic" -type f -exec cat {} +; } \
       > "$out/licenses/${pkg#mingw-w64-ucrt-x86_64-}.txt"
   done
+  # MSYS2's PortAudio package has no license file.
+  cat "$root/packaging/licenses/portaudio.txt" >> "$out/licenses/portaudio.txt"
   start='1. Unzip the whole folder. Keep the .dll files next to skywave.exe.
 2. Open a terminal in this folder (right-click > Open in Terminal):
        .\skywave.exe --list-audio
@@ -132,6 +134,10 @@ windows-*)
   codec=libcodec2.dll ;;
 *) echo "unknown platform $platform" >&2; exit 2 ;;
 esac
+
+for l in "$out"/licenses/*; do
+  [ "$(wc -c < "$l")" -gt 500 ] || { echo "no license text in $l" >&2; exit 1; }
+done
 
 if [ "$crypto" = ON ]; then
   about='This build has the GUI, voice and ENCRYPTION. Encryption is only used once
