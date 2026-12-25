@@ -24,4 +24,4 @@ make -C test/default check -j4 TESTS="aead_aes256gcm aead_aes256gcm2 auth2 auth3
 grep -E "^# (PASS|FAIL|SKIP)" check.txt
 $sudo make install > /dev/null
 [ -n "${MSYSTEM:-}" ] || $sudo ldconfig
-echo "SODIUM_LICENSE=$PWD/LICENSE" >> "$GITHUB_ENV"
+[ -z "${GITHUB_ENV:-}" ] || echo "SODIUM_LICENSE=$PWD/LICENSE" >> "$GITHUB_ENV"

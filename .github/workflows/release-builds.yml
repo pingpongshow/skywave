@@ -73,6 +73,7 @@ jobs:
         crypto: ["OFF", "ON"]
     name: windows-x64 (encryption ${{ matrix.crypto }})
     runs-on: windows-2022
+    timeout-minutes: 60
     defaults:
       run:
         shell: msys2 {0}
@@ -84,7 +85,7 @@ jobs:
           update: true
           install: zip unzip make
           pacboy: >-
-            gcc:p cmake:p ninja:p pkgconf:p python:p ntldd:p
+            gcc:p cmake:p ninja:p pkgconf:p python:p
             portaudio:p zstd:p SDL2:p codec2:p clang:p
       # MSYS2's libsodium does not detect AES instructions.
       - if: matrix.crypto == 'ON'

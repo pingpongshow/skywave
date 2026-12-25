@@ -83,7 +83,7 @@ Requirements: CMake 3.20+, a C++20 compiler, pkg-config, and
 - macOS: `brew install cmake pkg-config portaudio zstd codec2 sdl2 libsodium`
 - Debian/Ubuntu: `sudo apt install g++ cmake pkg-config portaudio19-dev libzstd-dev libcodec2-dev libsdl2-dev libsodium-dev`
 - Windows: [MSYS2](https://www.msys2.org), in its UCRT64 terminal:
-  `pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,portaudio,zstd,codec2,SDL2,libsodium}`
+  `pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,portaudio,zstd,codec2,SDL2}`
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -93,6 +93,10 @@ cmake --build build -j8
 ```bash
 cmake -S . -B build-crypto -DENABLE_CRYPTO=ON
 ```
+
+Encryption also needs a libsodium with AES-GCM. Homebrew's has it, and so do
+Linux packages of 1.0.19 or later on Intel/AMD. For ARM Linux and for Windows,
+build one with `packaging/libsodium.sh`.
 
 Codec2 is LGPL-2.1: the default build links it dynamically. For a static
 or single-file distribution, configure `-DENABLE_VOICE=OFF` or take on the

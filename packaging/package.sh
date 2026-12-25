@@ -90,13 +90,26 @@ Keep the "lib" folder next to "skywave".'
 windows-*)
   cp "$build/skywave.exe" "$out/"
   strip "$out/skywave.exe"
-  dlls=$(ntldd -R "$out/skywave.exe" | tr '\\' '/' | awk 'tolower($0) ~ /ucrt64/ {print $3}' | sort -u)
+  # Follow the imports from file to file; Windows' own libraries stay out.
   # SDL2 here may be a layer over SDL3, which it opens by name.
+  bin=/ucrt64/bin windir=$(cygpath -u "$SYSTEMROOT")/System32
+  todo=("$out/skywave.exe") dlls=
   if pacman -Q mingw-w64-ucrt-x86_64-sdl2-compat >/dev/null 2>&1; then
-    dlls="$dlls /ucrt64/bin/SDL3.dll"
+    todo+=("$bin/SDL3.dll") dlls=$bin/SDL3.dll
   fi
+  while [ ${#todo[@]} -gt 0 ]; do
+    f=${todo[0]} todo=("${todo[@]:1}")
+    for n in $(objdump -p "$f" | awk '/DLL Name:/ {print $3}' | tr -d '\r'); do
+      case " $dlls " in *" $bin/$n "*) continue ;; esac
+      if [ -e "$bin/$n" ]; then
+        dlls="$dlls $bin/$n" todo+=("$bin/$n")
+      elif [[ ${n,,} != api-ms-win-* && ! -e $windir/$n ]]; then
+        echo "$(basename "$f") needs $n, which was not found" >&2; exit 1
+      fi
+    done
+  done
+  echo "libraries: $dlls"
   for d in $dlls; do
-    d=$(cygpath -u "$d")
     cp -n "$d" "$out/"
     if [[ $d == *libsodium* && -n ${SODIUM_LICENSE:-} ]]; then
       cp "$SODIUM_LICENSE" "$out/licenses/libsodium.txt"
@@ -161,7 +174,10 @@ cd "$try/a folder"
 exe=./skywave
 sys=/usr/bin:/bin
 if [ "${platform%%-*}" = windows ]; then exe=./skywave.exe; sys=$(cygpath -u "$SYSTEMROOT")/System32; fi
-PATH=$sys "$exe" --version > ver.txt
+# A library missing on Windows opens an error box: do not wait for a click.
+limit=
+[ "${platform%%-*}" = windows ] && limit="/usr/bin/timeout -k 5 60"
+PATH=$sys $limit "$exe" --version > ver.txt || { echo "did not start: $?" >&2; ls -l >&2; exit 1; }
 read -r got < ver.txt
 [ "${got%$'\r'}" = "skywave $version" ] || { echo "unexpected: $got" >&2; exit 1; }
 echo "packaged and started: $name"

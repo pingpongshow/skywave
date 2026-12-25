@@ -43,7 +43,7 @@ def die_skip(msg):
 
 def parse_constants():
     """Return {family: {mode: floor}} for the OFDM rungs of kFloors."""
-    text = CONSTANTS.read_text()
+    text = CONSTANTS.read_text(encoding="utf-8")
     m = re.search(
         r"inline constexpr std::array<FloorTable, kNumFamilies> kFloors\s*=\s*\{\{(.*?)\n\}\};",
         text,
@@ -71,7 +71,7 @@ def parse_constants():
 
 def parse_waveform():
     """Return {family: {mode: floor}} from the published markdown tables."""
-    text = WAVEFORM.read_text()
+    text = WAVEFORM.read_text(encoding="utf-8")
     out = {}
     for family, heading in FAMILIES:
         start = text.find(heading)
